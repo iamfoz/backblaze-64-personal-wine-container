@@ -29,7 +29,7 @@ checked with fstatfs(), as in upstream Wine.
  static int is_device_removable( dev_t dev, int unix_fd )
  {
  #if defined(linux) && defined(HAVE_FSTATFS)
-@@ -970,7 +985,7 @@
+@@ -971,7 +986,7 @@
       * for every file opened on a device with nothing else open, and on FUSE
       * each fstatfs() is a round trip to the daemon: on Unraid's shfs with a
       * ZFS cache pool it starts a shell and a zfs process every time. */

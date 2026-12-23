@@ -19,13 +19,14 @@ the call cut the host's zfs processes from about 112 to 24 a second.
 
 --- a/server/fd.c
 +++ b/server/fd.c
-@@ -964,6 +964,14 @@
+@@ -964,6 +964,15 @@
      /* check for floppy disk */
      if (major(dev) == FLOPPY_MAJOR) return 1;
  
 +    /* iso9660 and udf need a block device. A file system on an anonymous
 +     * device (major 0: FUSE, ZFS, NFS, tmpfs, overlayfs, btrfs subvolumes)
-+     * is never one of them, so skip the fstatfs(). get_device() runs again
++     * is not one of them, so skip the fstatfs(). The exception is 9p, which
++     * can pass on a disc's type from the host. get_device() runs again
 +     * for every file opened on a device with nothing else open, and on FUSE
 +     * each fstatfs() is a round trip to the daemon: on Unraid's shfs with a
 +     * ZFS cache pool it starts a shell and a zfs process every time. */
