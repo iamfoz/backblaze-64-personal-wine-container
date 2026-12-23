@@ -33,7 +33,7 @@ unset the token is as in upstream Wine.
      };
  
 +    /* the LocalSystem group is last, so leaving it out is a shorter count */
-     token = create_token( primary, session_id, user_sid, &domain_users_sid, &domain_users_sid,
+     token = create_token( primary, session_id, user_sid, user_sid, &domain_users_sid,
 -                          admin_groups, ARRAY_SIZE( admin_groups ), admin_privs, ARRAY_SIZE( admin_privs ),
 +                          admin_groups, ARRAY_SIZE( admin_groups ) - (localsystem_group_enabled() ? 0 : 1),
 +                          admin_privs, ARRAY_SIZE( admin_privs ),

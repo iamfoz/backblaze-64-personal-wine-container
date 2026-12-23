@@ -328,6 +328,10 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   interface failing when the browser window is resized and for some applications showing a grey
   window at start-up. The Wine builder stages move to the Ubuntu 24.04 image of 20 December and the
   26.04 image of 3 December.
+- The beta moves from Wine 11.22 to 11.23, the last development release before 12.0. The service
+  token patch and its switch were regenerated: 11.23 makes the user the owner in the default token
+  instead of Domain Users, which rewrote a line next to the patch. The patch does the same as
+  before, and the other eight apply unchanged.
 - The beta moves from Wine 11.19 to 11.22. Six of the seven patches apply unchanged. The
   service token patch and its switch were regenerated, because 11.22 passes a token's owner
   and primary group to `create_token()` directly instead of as an index into its groups;
