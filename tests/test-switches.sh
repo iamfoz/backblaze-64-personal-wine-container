@@ -119,6 +119,12 @@ is "wine-11.0.2 is older than wine-11.19" "$(older wine-11.0.2 wine-11.19)" yes
 is "wine-11.19 is not older than wine-11.0" "$(older wine-11.19 wine-11.0)" no
 is "the same version is not older" "$(older wine-11.19 wine-11.19)" no
 is "a suffix such as (Staging) is ignored" "$(older "wine-11.9 (Staging)" wine-11.19)" yes
+is "wine-11.23 is older than wine-12.0-rc3" "$(older wine-11.23 wine-12.0-rc3)" yes
+is "wine-12.0-rc3 is older than wine-12.0-rc4" "$(older wine-12.0-rc3 wine-12.0-rc4)" yes
+is "wine-12.0-rc4 is not older than wine-12.0-rc3" "$(older wine-12.0-rc4 wine-12.0-rc3)" no
+is "wine-12.0-rc3 is older than wine-12.0" "$(older wine-12.0-rc3 wine-12.0)" yes
+is "wine-12.0 is not older than wine-12.0-rc3" "$(older wine-12.0 wine-12.0-rc3)" no
+is "wine-12.0.1 is not older than wine-12.0-rc3" "$(older wine-12.0.1 wine-12.0-rc3)" no
 is "nothing recorded is not older" "$(older wine-11.0 "")" no
 
 # The startapp.sh block itself, cut out by its opening comment and run with

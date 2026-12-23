@@ -189,6 +189,9 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   while the container started with it off. For `WINE_SERVICE_TOKEN` that also pinned the client to
   10.0.1.1069 when `BACKBLAZE_VERSION` was empty. Letter case and spaces around the value no longer
   matter.
+- A Wine release candidate counts as older than its release. The container ranked 12.0 below
+  12.0-rc3, so moving from the candidate to the release would have been reported, in the log and
+  by bb-doctor, as going back to an older Wine.
 - The part bars in the compact multi-part view stay within their row. Each part had a cell of
   at least 2px, so a 6,835-part file drew a bar several screens wide and pushed the page
   sideways. When a file has more parts than the bar has room for, each cell now stands for a
