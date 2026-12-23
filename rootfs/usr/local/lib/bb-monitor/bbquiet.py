@@ -138,7 +138,8 @@ def in_window(conf, now=None):
 
 class Scheduler:
     """Drives the pause from the poll loop. observe() is called with each API
-    payload; `runner(name)` issues a whitelisted action and returns (ok, msg)."""
+    payload while the client is running, so it can go uncalled for any length of
+    time; `runner(name)` issues a whitelisted action and returns (ok, msg)."""
 
     def __init__(self, runner, log=None):
         self.runner = runner

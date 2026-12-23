@@ -164,6 +164,14 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- A container started inside a quiet hours window keeps the Wine switches chosen on the Settings
+  tab. The monitor sent the pause at once, before startapp.sh had started Wine, so wineserver
+  started with the container's variables and kept them until the next restart, while the Settings
+  tab showed the choice as applied. Quiet hours now waits for the client, as reading its settings
+  already did, and the pause goes out a few seconds after it is up. A window that ends while the
+  client is not running is resumed once it is back. The check for the client also no longer takes
+  startapp.sh's copy and search of the program files, which come just before the launch, for the
+  client itself.
 - The part bars in the compact multi-part view stay within their row. Each part had a cell of
   at least 2px, so a 6,835-part file drew a bar several screens wide and pushed the page
   sideways. When a file has more parts than the bar has room for, each cell now stands for a

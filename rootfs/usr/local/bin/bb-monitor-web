@@ -2973,7 +2973,12 @@ def _after_snapshot(api):
     except Exception as exc:                   # a notifier fault must not stop the poll
         sys.stderr.write("bb-monitor-web: notify: %s\n" % exc)
     try:
-        _quiet.observe(api)
+        # A pause sent before the client is up would boot Wine under this
+        # service's environment. The scheduler keeps what it still has to do,
+        # so a window that ends while the client is down is resumed on the
+        # first poll after it is back.
+        if bbconfig.ready():
+            _quiet.observe(api)
     except Exception as exc:
         sys.stderr.write("bb-monitor-web: quiet hours: %s\n" % exc)
     # The streams are woken every poll, and each one compares its signature and

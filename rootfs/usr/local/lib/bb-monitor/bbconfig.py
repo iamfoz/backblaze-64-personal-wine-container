@@ -159,6 +159,17 @@ def ready():
 _launched = {"at": 0.0, "up": False}
 
 
+def _is_client(cmdline):
+    """Whether a /proc cmdline is bzbui.exe running, by its program alone.
+
+    startapp.sh copies and greps the client's files before it launches it, and
+    bb-health greps for the name, so each of those has bzbui.exe among its
+    arguments with no client up. Wine puts the program first, as a Unix path
+    or a Windows one depending on the Wine and on what started it.
+    """
+    return re.split(rb"[/\\]", cmdline.split(b"\0", 1)[0])[-1] == b"bzbui.exe"
+
+
 def _client_launched():
     now = time.time()
     if now - _launched["at"] < 10:
@@ -170,7 +181,7 @@ def _client_launched():
                 continue
             try:
                 with open("/proc/%s/cmdline" % pid, "rb") as fh:
-                    if b"bzbui.exe" in fh.read():
+                    if _is_client(fh.read()):
                         up = True
                         break
             except OSError:

@@ -758,6 +758,62 @@ finally:
 bbconfig._launched.update(at=0.0, up=False)
 ok(bbconfig._client_launched() is False, "no bzbui.exe on this machine, so the scan says not launched")
 
+# The client is the process running bzbui.exe, not one that has the name among
+# its arguments. startapp.sh's cp and grep both do, before the launch, and either
+# one read as the client being up. The first two lines are as Wine shows them in
+# the beta and the stable image.
+_BB = b"/config/wine/drive_c/Program Files/Backblaze/"
+for _cmd, _want, _what in (
+        (_BB + b"bzbui.exe\0-noquiet\0\0\0\0", True, "a Unix path to the client"),
+        (b"C:\\Program Files\\Backblaze\\bzbui.exe\0-noquiet\0", True, "a Windows path to the client"),
+        (b"cp\0/config/wine/dosdevices/c:/bzextract/bzbui.exe\0" + _BB + b"\0", False, "startapp.sh copying it in"),
+        (b"grep\0-aohE\0-4x\0" + _BB + b"bzbui.exe\0" + _BB + b"bzcli.exe\0", False, "startapp.sh's grep over the files"),
+        (b"grep\0-q\0--\0bzbui.exe\0", False, "bb-health's grep"),
+        (b"", False, "a process with no command line")):
+    ok(bbconfig._is_client(_cmd) is _want, "%s %s the client running" % (_what, "is" if _want else "is not"))
+_tool = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "bzbui.exe"])
+try:
+    bbconfig._launched.update(at=0.0, up=False)
+    ok(bbconfig._client_launched() is False, "so the scan passes over a live process that only names the file")
+finally:
+    _tool.kill(); _tool.wait()
+    bbconfig._launched.update(at=0.0, up=False)
+
+# Quiet hours is the other thing that runs bzcli by itself. In a container
+# started inside a window the pause went out before startapp.sh had started
+# Wine, and wineserver then kept the container's variables instead of the
+# Settings tab's switches. The gate is in the web service's poll, so this goes
+# through that, with the clock and the client under the test's control. sch.last
+# is filled in before the action's thread starts, so it shows a send at once.
+sch, seen, rang = _scheduler()
+
+
+def _poll(at, up):
+    """One turn of the poll loop. Returns the last action the scheduler took."""
+    bbconfig._client_launched = lambda: up
+    sch.observe = lambda api: bbquiet.Scheduler.observe(sch, api, CONF, at)
+    bbweb._after_snapshot(API_RUNNING)
+    return sch.last and sch.last["action"]
+
+
+_before = (bbweb._quiet, bbweb._refresh_client, bbweb.bbnotify.observe, bbconfig.available, bbconfig._client_launched)
+bbweb._quiet, bbweb._refresh_client, bbweb.bbnotify.observe = sch, lambda: None, lambda api: []
+bbconfig.available = lambda: True
+try:
+    _seq = bbweb._events_seq
+    ok(_poll(IN, False) is None and not sch.active, "a start inside a window sends nothing before the client is up")
+    ok(bbweb._events_seq == _seq + 1, "and the rest of the poll goes on without it")
+    ok(_poll(IN + 30, True) == "pause" and rang.wait(5) and seen == ["pause"], "the pause goes out once the client is up")
+    rang.clear()
+    ok(_poll(OUT, False) == "pause" and sch.active,
+       "a window that ends while the client is down sends nothing, and the resume is still owed")
+    ok(_poll(OUT + 600, True) == "backup-now" and rang.wait(5) and seen == ["pause", "backup-now"],
+       "the resume goes out once the client is back")
+    _poll(OUT + 602, True)
+    ok(sch.acted_at == OUT + 600 and not sch.active, "and only once")
+finally:
+    (bbweb._quiet, bbweb._refresh_client, bbweb.bbnotify.observe, bbconfig.available, bbconfig._client_launched) = _before
+
 # ---- the licence in words, and an inherit in progress ----------------------------------
 # The client's licence status is a token with a GMT stamp glued on. A date ahead
 # is not a warning, and a date within two weeks or behind is.
