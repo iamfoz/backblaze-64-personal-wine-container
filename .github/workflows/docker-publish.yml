@@ -79,7 +79,13 @@ jobs:
 
   build:
     needs: tests
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest, which since November 2026 is Ubuntu 26.04 with Docker
+    # 29.4.2. That Docker's default seccomp profile blocks socketcall(2), which the
+    # 32-bit part of WineHQ's Wine in the ubuntu24 image needs, so the smoke test
+    # timed out on "wine: socket : Function not implemented". Docker 29.4.3 allows
+    # the call again: go back to ubuntu-latest once the runner has that or later.
+    # The beta and patched jobs build a 64-bit-only Wine and are not affected.
+    runs-on: ubuntu-24.04
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     strategy:
