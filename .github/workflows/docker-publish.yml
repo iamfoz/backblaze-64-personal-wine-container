@@ -535,9 +535,14 @@ jobs:
             grep -q "^applied wine-writability-fix switch" /opt/wine/share/bb64-patches
             grep -aq WINE_SOCK_SEND_READY /opt/wine/bin/wineserver
             test "$(readlink -f "$(command -v wineserver)")" = /opt/wine/bin/wineserver
-            test "$WINE_SOCK_SEND_READY" = 1 && test "$WINE_SERVICE_TOKEN" = 1 && test "$WINE_OFD_LOCKS" = 1
+            # One test to a line: set -e ignores a failure in a chain of && unless
+            # it is the last one.
+            test "$WINE_SOCK_SEND_READY" = 1
+            test "$WINE_SERVICE_TOKEN" = 1
+            test "$WINE_OFD_LOCKS" = 1
             test "$WINE_HEAP_LFH_REUSE" = 1
-            test "$WINE_SOCK_FDWRITE_REARM" = 0 && test "$WINE_CASE_CACHE" = 0
+            test "$WINE_SOCK_FDWRITE_REARM" = 0
+            test "$WINE_CASE_CACHE" = 0
             test "$WINE_SKIP_ANON_STATFS" = 0
             test -z "$BACKBLAZE_VERSION"
           '
