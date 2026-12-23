@@ -886,6 +886,12 @@ container.
 
      - If it doesn't confirm you've mounted the volume in the container correctly for automatic attachment or followed the manual instructions in [volumes](#volumes)
 	 
+- Backblaze never opens, and the container log says `wine: socket : Function not implemented`
+
+  - **Explanation**: Docker 29.4.2 blocks a system call that Wine needs in the `latest`, `ubuntu24`, `main` and `vX.Y.Z` images. Docker 29.4.3 allows it again.
+
+  - **Solution**: Update Docker to 29.4.3 or later. If you can't, use the `ubuntu26` tag, whose Wine doesn't make that call.
+
 - I can only see a black screen when I start the container
 
   - **Explanation**: The Docker container may have insufficient permissions to download and install Backblaze.
