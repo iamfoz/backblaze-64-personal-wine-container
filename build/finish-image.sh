@@ -45,6 +45,8 @@ bash -n /startapp.sh
 grep -q BACKBLAZE_VERSION /startapp.sh
 grep -q bb-wine-switches.sh /startapp.sh
 grep -q bb-mountpoints.sh /startapp.sh
+grep -q /usr/local/lib/installer-redraw.exe /startapp.sh
+test -s /usr/local/lib/installer-redraw.exe
 sh -n /usr/local/bin/bb-doctor
 sh -n /usr/local/bin/bb-health
 for part in asuser skipped drives config passes; do

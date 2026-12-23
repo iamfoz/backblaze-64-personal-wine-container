@@ -171,6 +171,11 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   finds neither an account nor a client version file now runs the installer again, with automatic
   updates off as well, so a folder that is already stuck recovers. A client that is signed in is
   started as before.
+- The installer's first screen is no longer blank. Wine wiped most of it just after it was drawn,
+  and again after a change of language, which left an email box on white, without the labels, the
+  language menu or the Next button. The installer now runs through a small program,
+  `installer-redraw.exe`, that has it draw its window again when its controls have moved. It is
+  compiled from `build/installer-redraw.c` as each image is built.
 - Quiet hours remembers its pause when the container restarts. The monitor kept it in memory
   only, so after a restart inside a window, an image update for example, nothing started the
   backup again when the window ended, and it stayed paused until the client's own deadline, up to

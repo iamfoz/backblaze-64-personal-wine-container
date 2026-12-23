@@ -34,7 +34,7 @@ winepath(){ echo 'C:\bzextract'; }
 wine(){
     case "$*" in
         *bzdoinstall.exe*)
-            echo installer >> "$FX/calls"
+            echo installer >> "$FX/calls"; echo "$1" > "$FX/through"
             [ -n "${SIGN_IN:-}" ] || return 1
             mkdir -p "$BZ/bzreports"
             echo '<bzinfo/>' > "$BZ/bzinfo.xml"
@@ -64,6 +64,7 @@ again="running the installer again"
 new_folder
 is "a new folder: the installer, then the client" "$(start)" "installer client "
 is "a new folder is not reported as an unfinished install" "$(grep -c "$again" "$FX/log")" 0
+is "the installer runs through the program that redraws it" "$(cat "$FX/through")" /usr/local/lib/installer-redraw.exe
 
 # That start left the program files in place and no account.
 is "restarted before the sign-in: the installer again" "$(start)" "installer client "

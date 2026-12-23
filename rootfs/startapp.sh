@@ -269,7 +269,9 @@ fetch_and_install() {
     # existing account and finalises (registers and starts bzserv).
     log_message "INSTALLER: launching bzdoinstall.exe"
     cd "$src_dir" || handle_error "INSTALLER: can't navigate to $src_dir"
-    wine bzdoinstall.exe -doinstall "$(winepath -w "$src_dir")"
+    # Through installer-redraw.exe, which has it draw its first screen again after
+    # Wine has wiped it (build/installer-redraw.c), and returns its exit code.
+    wine /usr/local/lib/installer-redraw.exe bzdoinstall.exe -doinstall "$(winepath -w "$src_dir")"
     install_exit=$?
     log_message "INSTALLER: bzdoinstall.exe exited with code $install_exit"
     if [ ! -f "$bb_dir/bzbui.exe" ]; then

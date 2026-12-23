@@ -69,6 +69,13 @@ done
 docker exec "$NAME" test -x /etc/services.d/bb-watchdog/run \
     || fail "watchdog service run script missing or not executable"
 
+echo "== checking the program that runs Backblaze's installer =="
+# Start-up runs the installer through it, so if it cannot start a program and
+# hand back its exit code, nobody can sign in.
+code=0
+docker exec --user app "$NAME" wine /usr/local/lib/installer-redraw.exe cmd.exe /c "exit 7" || code=$?
+[ "$code" -eq 7 ] || fail "installer-redraw.exe did not run a program and return its exit code (got $code, not 7)"
+
 echo "== checking the web interface =="
 # Every image serves the Monitor, Status, Tools, API and Settings tabs through the
 # base image's nginx. The dashboard service can take a moment after the prefix,

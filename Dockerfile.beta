@@ -64,6 +64,12 @@ RUN sh /wine/patches/build-wine.sh deps
 COPY patches/ /wine/patches/
 RUN sh /wine/patches/build-wine.sh build
 
+# Compiles the program that start-up runs Backblaze's installer through, because
+# Wine wipes the installer's first screen (build/installer-redraw.c).
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS installer-redraw
+COPY build/installer-redraw.* /src/
+RUN sh /src/installer-redraw.sh
+
 # ============================================================================
 # Stage 2 - the runtime image: jlesage GUI base running Backblaze under our Wine.
 # ============================================================================
@@ -172,6 +178,7 @@ RUN printf 'version=%s\nrevision=%s\nbuild=%s\nvariant=%s\nbuilt=%s\n' \
 EXPOSE 5900
 
 COPY rootfs/ /
+COPY --from=installer-redraw /installer-redraw.exe /usr/local/lib/
 
 # The tools, the web interface and its nginx wiring, and the checks that what
 # ships parses: the same step for every image (build/finish-image.sh).
