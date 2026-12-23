@@ -18,7 +18,7 @@ ARG WINE_REF
 # Pinned by digest, as the runtime base is, so a rebuild uses the same image.
 # Bump the digest with the tag. CI fetches it through mirror.gcr.io (see the
 # buildx setup in the workflow), not straight from Docker Hub.
-FROM ubuntu:24.04@sha256:2198e4c65076e9cb0b3d695219df667c0e3b0072da64ca3c2648aca17dcecaf5 AS wine-builder
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS wine-builder
 ARG WINE_REF
 ARG MAKE_JOBS
 ENV DEBIAN_FRONTEND=noninteractive
@@ -27,7 +27,7 @@ RUN sh /wine/patches/build-wine.sh deps
 COPY patches/ /wine/patches/
 RUN sh /wine/patches/build-wine.sh build
 
-FROM jlesage/baseimage-gui:ubuntu-24.04-v4.14.0@sha256:e7c54da3446b4c65b6755bf00a874463c640a1f579f25bed99532051e81649ef AS base
+FROM jlesage/baseimage-gui:ubuntu-24.04-v4.15.4@sha256:c20071b2ea635a80fbf0ceba3cfae40c1478a5426c8c6c329230dc7e3248847e AS base
 
 ENV WINEPREFIX=/config/wine/
 # Backblaze 10.x is a native 64-bit app, so the prefix must be win64.

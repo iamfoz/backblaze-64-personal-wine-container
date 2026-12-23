@@ -323,6 +323,11 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Changed
 
+- Every image moves from `v4.14.0` to `v4.15.4` of the jlesage GUI base. It brings nginx 1.30.9 and
+  Ubuntu's security updates, quicker screen updates in the web interface, and fixes for the web
+  interface failing when the browser window is resized and for some applications showing a grey
+  window at start-up. The Wine builder stages move to the Ubuntu 24.04 image of 20 December and the
+  26.04 image of 3 December.
 - The beta moves from Wine 11.19 to 11.22. Six of the seven patches apply unchanged. The
   service token patch and its switch were regenerated, because 11.22 passes a token's owner
   and primary group to `create_token()` directly instead of as an index into its groups;

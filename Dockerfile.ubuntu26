@@ -1,4 +1,4 @@
-FROM jlesage/baseimage-gui:ubuntu-26.04-v4.14.0@sha256:ba4b93918b17f74c21ab2a0ae7c44c0821efef4f7fd17455b754cf812add84af
+FROM jlesage/baseimage-gui:ubuntu-26.04-v4.15.4@sha256:932271a02a7e0fec27f27b02e5fc291e4ddaa906798fe95da5013249364a95ea
 
 ENV WINEPREFIX=/config/wine/
 # Backblaze 10.x is a native 64-bit app, so the prefix must be win64.
