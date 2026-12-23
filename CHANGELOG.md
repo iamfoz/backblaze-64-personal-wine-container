@@ -164,6 +164,18 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- Quiet hours remembers its pause when the container restarts. The monitor kept it in memory
+  only, so after a restart inside a window, an image update for example, nothing started the
+  backup again when the window ended, and it stayed paused until the client's own deadline, up to
+  about two hours later. A restart also paused a backup that had been started by hand inside the
+  window. The monitor now keeps both on disk. A pause that quiet hours did not set is still left
+  alone: the client records a deadline with each pause, and that tells them apart.
+- Quiet hours makes sure its pause is over. When a window ended, or quiet hours was turned off,
+  it asked the client once to start the backup again, and if that failed the backup stayed paused
+  until the client's deadline. It now asks again every five minutes while that pause is in force.
+- Quiet hours leaves the client's own pauses to the client. When the client paused itself inside a
+  window, for want of a network for example, and then carried on, quiet hours took that for a
+  person starting the backup and did not pause again until the next window.
 - A container started inside a quiet hours window keeps the Wine switches chosen on the Settings
   tab. The monitor sent the pause at once, before startapp.sh had started Wine, so wineserver
   started with the container's variables and kept them until the next restart, while the Settings

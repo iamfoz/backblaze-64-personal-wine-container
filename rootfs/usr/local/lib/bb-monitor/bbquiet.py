@@ -11,14 +11,22 @@
 # until the window ends. The two are told apart by the deadline the client
 # recorded. A resume after it came from the client, and one before it came
 # from a person.
+#
+# What the scheduler holds is also kept on disk, because a restart inside a window
+# is an ordinary event, an image update being the usual one. While it was held in
+# memory only, a restart left the pause in force after the window had ended, and
+# paused a backup that a person had started.
 
 import datetime, json, os, sys, tempfile, threading, time
 
 import bbapi
 
 CONF = bbapi.DIR + "/quiet.json"
+STATE = bbapi.DIR + "/quiet-state.json"
 DAYS = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")   # Python weekday(): Mon=0
 SETTLE = 90        # seconds to let a pause take before judging whether it held
+RETRY = 300        # seconds between resumes while the pause is still in force
+START_UP = 600     # seconds startapp.sh can take to get the client's service up
 _lock = threading.Lock()
 
 
@@ -55,6 +63,24 @@ def _valid(w):
         return False
 
 
+def _write(path, rec):
+    with bbapi._mutate():
+        os.makedirs(bbapi.DIR, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=bbapi.DIR)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(rec, fh, indent=2)
+            os.chmod(tmp, 0o600)
+            bbapi._own_like_config(tmp)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+
 def save(conf):
     """Validate and store. Raises ValueError with a message for the page."""
     ws = conf.get("windows") or []
@@ -76,21 +102,7 @@ def save(conf):
             raise ValueError("a window cannot start and end at the same time")
         out.append({"days": days, "start": start, "end": end})
     rec = {"enabled": bool(conf.get("enabled")), "windows": out}
-    with bbapi._mutate():
-        os.makedirs(bbapi.DIR, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=bbapi.DIR)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                json.dump(rec, fh, indent=2)
-            os.chmod(tmp, 0o600)
-            bbapi._own_like_config(tmp)
-            os.replace(tmp, CONF)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+    _write(CONF, rec)
     return rec
 
 
@@ -139,64 +151,151 @@ def in_window(conf, now=None):
 class Scheduler:
     """Drives the pause from the poll loop. observe() is called with each API
     payload while the client is running, so it can go uncalled for any length of
-    time; `runner(name)` issues a whitelisted action and returns (ok, msg)."""
+    time; `runner(name)` issues a whitelisted action and returns (ok, msg).
+    `store` is the file that carries the pause over a restart. Without one the
+    scheduler starts afresh."""
 
-    def __init__(self, runner, log=None):
+    def __init__(self, runner, log=None, store=None):
         self.runner = runner
         self.log = log or (lambda m: sys.stderr.write("bb-monitor-web: quiet hours: %s\n" % m))
         self.active = False          # we set the current pause
         self.override_until = None   # a person resumed inside a window
         self.paused_until = None     # the client's deadline for the pause we set
+        self.carried_at = None       # when a pause from the last run was taken over, 0 for none
+        self.resumed_at = 0          # when the resume for our pause was last sent
         self.acted_at = 0
         self.last = None             # last action, for the page
+        self.store = store
+        self.warned = False
+        self._restore()
+        self.kept = self._held()
+
+    def _held(self):
+        return {"active": self.active, "paused_until": self.paused_until,
+                "override_until": self.override_until}
+
+    def _restore(self):
+        """What the last run was holding. A file that is missing or makes no
+        sense reads as nothing."""
+        if not self.store:
+            return
+        try:
+            with open(self.store, encoding="utf-8") as fh:
+                c = json.load(fh)
+        except (OSError, ValueError):
+            return
+        if isinstance(c, dict):
+            self.active = c.get("active") is True
+            self.paused_until, self.override_until = (
+                c.get(k) if type(c.get(k)) in (int, float) else None
+                for k in ("paused_until", "override_until"))
+
+    def _keep(self):
+        """Save what a restart must not lose, when it has changed."""
+        held = self._held()
+        if not self.store or held == self.kept:
+            return
+        self.kept = held
+        try:
+            _write(self.store, held)
+        except OSError as exc:
+            # Once only, and the pause goes ahead without it.
+            if not self.warned:
+                self.warned = True
+                self.log("state cannot be saved (%s), so a restart will forget the pause" % exc)
 
     def observe(self, api, conf=None, now=None):
         conf = conf or load()
         now = now if now is not None else time.time()
         if not api or not api.get("ok"):
             return None
+        did = self._decide(api, conf, now)
+        self._keep()
+        return did
+
+    def _decide(self, api, conf, now):
         paused = bool(api.get("paused"))
+        until = (api.get("pause") or {}).get("until")
         w, start, end = in_window(conf, now)
-        if not conf.get("enabled"):
-            if self.active:
-                self._act("backup-now", "disabled, resuming", now)
-                self.active = False
+        if (api.get("pause_label") or {}).get("who") == "client":
+            self._forget()           # the client has paused itself, which is not ours to end
+        if self.carried_at is None:
+            # The first payload since the service started. A pause from the last
+            # run is ours while it is still the one in force, and the client's
+            # deadline says which that is.
+            if self.active and paused and self.paused_until in (None, until):
+                self.carried_at = now
+            else:
+                self.carried_at = 0
+                self._forget()
+        if w is None or not conf.get("enabled"):
             self.override_until = None
-            return None
-        if w is None:
-            self.override_until = None
             if self.active:
-                self._act("backup-now", "window ended, resuming", now)
-                self.active = False
-                self.paused_until = None
+                self._release("window ended" if conf.get("enabled") else "disabled",
+                              paused, until, now)
             return None
         # Inside a window.
+        if self.resumed_at:
+            self._forget()           # its resume is sent, so it may go at any moment
         if self.override_until and now < self.override_until:
             return "override"
         self.override_until = None
         if paused:
             if self.active:
-                self.paused_until = (api.get("pause") or {}).get("until") or self.paused_until
+                self.paused_until = until or self.paused_until
             return "paused"
         if not self.active:
             if now - self.acted_at < SETTLE:
                 return "settling"
-            self._act("pause", "window %s-%s started, pausing" % (w["start"], w["end"]), now)
-            self.active = True
+            self._pause("window %s-%s started, pausing" % (w["start"], w["end"]), now)
             return "paused-now"
         # We set a pause and it is no longer in force.
         if now - self.acted_at < SETTLE:
             return "settling"
         if self.paused_until and now < self.paused_until - 60:
+            if now - self.carried_at < START_UP:
+                # Whether the client keeps a pause when it starts is not
+                # documented, so this may be the restart and not a person.
+                self._pause("the pause from before the restart has gone, pausing again", now)
+                return "repaused"
             # Before the client's deadline, so a person resumed it. Hold off
             # until the window ends.
             self.override_until = end
-            self.active = False
+            self._forget()
             self.log("resumed by hand inside a window, not pausing again until %s"
                      % time.strftime("%H:%M", time.localtime(end)))
             return "override"
-        self._act("pause", "the client resumed at its deadline, pausing again", now)
+        self._pause("the client resumed at its deadline, pausing again", now)
         return "repaused"
+
+    def _pause(self, why, now):
+        self.active, self.paused_until, self.carried_at = True, None, 0
+        self._act("pause", why, now)
+
+    def _forget(self):
+        self.active, self.paused_until, self.resumed_at = False, None, 0
+
+    def _release(self, why, paused, until, now):
+        """Start the backup again, and keep asking while our pause is in force.
+
+        bzcli can fail or time out, so what counts is the pause being gone. One
+        with another deadline was set since, by a person or by the client, and is
+        not ours to end.
+        """
+        if self.resumed_at:
+            if not paused or until != self.paused_until:
+                self._forget()
+                return
+            if now - self.resumed_at < RETRY:
+                return
+            why += ", still paused"
+        elif not paused and now - self.acted_at < SETTLE:
+            return                   # a pause just sent would land after the resume
+        if paused:
+            self.resumed_at, self.paused_until = now, until
+        else:
+            self._forget()
+        self._act("backup-now", why + ", resuming", now)
 
     def _act(self, name, why, now):
         """Hand the action to a separate thread.
@@ -209,6 +308,7 @@ class Scheduler:
         self.acted_at = now
         with _lock:
             self.last = {"action": name, "ok": None, "at": int(now), "why": why}
+        self._keep()
         threading.Thread(target=self._run, args=(name, why, now), daemon=True).start()
 
     def _run(self, name, why, now):

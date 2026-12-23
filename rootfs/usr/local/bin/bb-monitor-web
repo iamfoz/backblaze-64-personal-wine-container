@@ -2108,6 +2108,8 @@ function renderNotices(j){
     var pausing = j.state === 'Pausing', pl = j.pause_label || {}, q = j.quiet || {};
     var title = pausing ? 'Backup pausing.' : (q.active ? 'Paused for quiet hours.' : (pl.title || 'Backup paused') + '.');
     var detail = pausing ? 'The client is finishing the transfers already in flight.'
+               : q.active && !(q.enabled && q.in_window)
+               ? 'Quiet hours are over, and the backup is being started again.'
                : q.active ? 'The backup starts again when the window ends' +
                             (q.window_end ? ', at ' + esc(fmtTime(q.window_end)) : '') + '.'
                // Escaped like everything else here. For a code the monitor
@@ -2918,7 +2920,7 @@ _timeline = bbtimeline.Timeline()  # state changes and upload summaries, 24 hour
 _timeline_lock = threading.Lock()
 _events_cv = threading.Condition()
 _events_seq = 0
-_quiet = bbquiet.Scheduler(bbctl.run)
+_quiet = bbquiet.Scheduler(bbctl.run, store=bbquiet.STATE)
 _WATCHED = ("state", "paused")
 
 # Held while a bzcli reading is in flight. bbconfig.read() starts a Wine process

@@ -676,6 +676,152 @@ ok(rang.wait(5) and seen == ["pause", "backup-now"], "with the backup-now verb")
 ok(sch.observe({"ok": False}, CONF, IN) is None, "a payload that is not ok is not acted on")
 ok(sch.observe(None, CONF, IN) is None, "nor is no payload at all")
 
+# ---- quiet hours over a restart ----
+# A restart is a new scheduler on the same file. The window ends at 23:00 here,
+# over an hour before the client's deadline, so a pause nobody ends is still in
+# force after it. Actions are noted as they are handed over, so there is no
+# thread to wait for, and the runner fails so that nothing rests on its answer.
+bbquiet.STATE = os.path.join(FIX, "bb-api", "quiet-state.json")
+SHORT = {"enabled": True, "windows": [dict(DAILY, end="23:00")]}
+OFF = dict(SHORT, enabled=False)
+END = _local(2026, 6, 10, 23, 0)
+UNTIL = int(IN + 7200)
+
+
+def _paused(until=UNTIL, who="here"):
+    return {"ok": True, "paused": True, "pause": {"until": until}, "pause_label": {"who": who}}
+
+
+def _start(afresh=False):
+    if afresh and os.path.exists(bbquiet.STATE):
+        os.unlink(bbquiet.STATE)
+    sch = bbquiet.Scheduler(lambda name: (False, "no"), log=lambda m: None, store=bbquiet.STATE)
+    sent, act = [], sch._act
+    sch._act = lambda name, why, now: (sent.append(name), act(name, why, now))
+    return sch, sent
+
+
+OURS = [(IN, API_RUNNING), (IN + 60, _paused())]         # quiet hours paused, and saw the deadline
+LATER = _paused(UNTIL + 900)                             # a pause somebody set after that one
+CLIENTS = _paused(UNTIL + 900, who="client")             # and one the client set, offline for example
+for before, after, want, what in (
+        (OURS, [(IN + 600, _paused()), (END, _paused()), (END + 2, API_RUNNING)],
+         ["backup-now"], "our pause is ended with the window"),
+        (OURS, [(END + 600, _paused()), (END + 602, API_RUNNING)],
+         ["backup-now"], "also when the window ended while the container was down"),
+        (OURS[:1], [(IN + 60, _paused()), (END, _paused())],
+         ["backup-now"], "also when the container stopped before the deadline was seen"),
+        (OURS + [(END, _paused())], [(END + 60, _paused())],
+         ["backup-now"], "a resume that had not worked is sent again"),
+        ([(IN, _paused())], [(IN + 600, _paused()), (END, _paused())],
+         [], "a pause that was never ours is left alone"),
+        (OURS, [(IN + 600, LATER), (END, LATER)],
+         [], "so is one that has replaced ours"),
+        (OURS[:1], [(IN + 60, CLIENTS), (END, CLIENTS)],
+         [], "so is one the client chose"),
+        (OURS, [(IN + 600, API_RUNNING)],
+         ["pause"], "a pause that has gone is set again while the window is open"),
+        (OURS, [(END + 600, API_RUNNING)],
+         [], "and needs nothing once the window is over"),
+        (OURS, [(IN + 600, _paused()), (IN + 620, API_RUNNING)],
+         ["pause"], "one that goes while the client is starting is set again too"),
+        (OURS, [(IN + 600, _paused()), (IN + 600 + bbquiet.START_UP, API_RUNNING), (END - 1, API_RUNNING)],
+         [], "one that goes later was ended by a person, as without a restart"),
+        (OURS + [(IN + 300, API_RUNNING)], [(IN + 600, API_RUNNING), (END - 1, API_RUNNING), (END, API_RUNNING)],
+         [], "a backup started by hand stays running until the window ends"),
+        (OURS + [(IN + 300, API_RUNNING)], [(IN + 600, API_RUNNING), (IN + 86400, API_RUNNING)],
+         ["pause"], "and is paused by the next window")):
+    for _n, _polls in enumerate((before, after)):
+        sch, sent = _start(afresh=not _n)
+        for _t, _payload in _polls:
+            sch.observe(_payload, SHORT, _t)
+    ok(sent == want, "over a restart: %s: %s" % (what, sent or "nothing sent"))
+
+# A resume can fail, and one that bzcli says worked can leave the pause in force.
+# It used to be sent once and forgotten.
+RETRY = bbquiet.RETRY
+for steps, want, what in (
+        ([(END, _paused(), SHORT), (END + 2, _paused(), SHORT), (END + RETRY - 1, _paused(), SHORT)],
+         ["backup-now"], "a resume is not sent again at every poll"),
+        ([(END, _paused(), SHORT), (END + RETRY, _paused(), SHORT), (END + 2 * RETRY, _paused(), SHORT)],
+         ["backup-now"] * 3, "it is sent again every few minutes while the pause is in force"),
+        ([(END, _paused(), SHORT), (END + 2, API_RUNNING, SHORT), (END + RETRY, _paused(), SHORT)],
+         ["backup-now"], "and never once the pause has gone"),
+        ([(END, _paused(), SHORT), (END + RETRY, LATER, SHORT), (END + 2 * RETRY, LATER, SHORT)],
+         ["backup-now"], "nor for a pause that somebody has set since"),
+        ([(IN + 100, _paused(), OFF), (IN + 100 + RETRY, _paused(), OFF)],
+         ["backup-now"] * 2, "the same goes for quiet hours being turned off"),
+        ([(IN + 100, _paused(), OFF), (IN + 102, _paused(), SHORT), (IN + 104, API_RUNNING, SHORT),
+          (IN + 200, API_RUNNING, SHORT)],
+         ["backup-now", "pause"], "turned off and on again, our own resume is not taken for a person's"),
+        ([(UNTIL + 2, API_RUNNING, CONF), (UNTIL + 4, API_RUNNING, SHORT)],
+         ["pause"], "a window that ends as a pause is being set waits for it"),
+        ([(UNTIL + 2, API_RUNNING, CONF), (UNTIL + 4, API_RUNNING, SHORT), (UNTIL + 9, LATER, SHORT)],
+         ["pause", "backup-now"], "and then ends it"),
+        ([(IN + 600, CLIENTS, SHORT), (END, CLIENTS, SHORT), (END + RETRY, CLIENTS, SHORT)],
+         [], "a pause the client has set over ours is left to the client"),
+        ([(IN + 600, CLIENTS, SHORT), (IN + 900, API_RUNNING, SHORT)],
+         ["pause"], "and when the client ends it inside the window, that is not taken for a person")):
+    sch, sent = _start(afresh=True)
+    for _t, _payload in OURS:
+        sch.observe(_payload, SHORT, _t)
+    for _t, _payload, _conf in steps:
+        sch.observe(_payload, _conf, _t)
+    ok(sent[1:] == want, "%s: %s" % (what, sent[1:]))
+
+# The file itself.
+ok(bbweb._quiet.store == bbquiet.STATE, "the service keeps its scheduler's state on disk")
+sch, sent = _start(afresh=True)
+_writes, _write = [], bbquiet._write
+bbquiet._write = lambda path, rec: (_writes.append(dict(rec)), _write(path, rec))
+try:
+    sch.observe({"ok": True, "paused": False}, OFF, IN)
+    ok(_writes == [], "nothing is written where quiet hours is not in use")
+    sch.observe(API_RUNNING, SHORT, IN)
+    ok([w["active"] for w in _writes] == [True], "a pause is on record")
+    for _t in range(60, 600, 2):
+        sch.observe(_paused(), SHORT, IN + _t)
+    ok(_writes[1:] == [{"active": True, "paused_until": UNTIL, "override_until": None}],
+       "then its deadline, and polls that change nothing write nothing")
+finally:
+    bbquiet._write = _write
+ok(os.stat(bbquiet.STATE).st_mode & 0o777 == 0o600, "the file is private, like the others beside it")
+_seen = []
+
+
+def _look(name):
+    with open(bbquiet.STATE, encoding="utf-8") as fh:
+        _seen.append(json.load(fh)["active"])
+    return True, "ok"
+
+
+class _Now:
+    """A thread that runs where it is started, so that the order is fixed."""
+    def __init__(self, target, args, daemon):
+        self.start = lambda: target(*args)
+
+
+os.unlink(bbquiet.STATE)
+_thread, threading.Thread = threading.Thread, _Now
+try:
+    bbquiet.Scheduler(_look, log=lambda m: None, store=bbquiet.STATE).observe(API_RUNNING, SHORT, IN)
+finally:
+    threading.Thread = _thread
+ok(_seen == [True], "it is written before bzcli is asked, so a restart then still knows the pause")
+for _bad in ("", "[]", "{", '{"active": "yes", "paused_until": "soon", "override_until": [1]}'):
+    with open(bbquiet.STATE, "w", encoding="utf-8") as fh:
+        fh.write(_bad)
+    sch, sent = _start()
+    ok(sch.observe(API_RUNNING, SHORT, IN) == "paused-now", "a file that makes no sense reads as nothing held: %r" % _bad)
+# A path whose parent is a file cannot be written by anyone, root included.
+_lines = []
+sch = bbquiet.Scheduler(lambda name: (True, "ok"), log=_lines.append, store=bbapi.KEYS + "/quiet-state.json")
+sch._run = lambda *a: None
+ok(sch.observe(API_RUNNING, SHORT, IN) == "paused-now" and sch.observe(_paused(), SHORT, IN + 60) == "paused",
+   "a file that cannot be written does not stop the pause")
+ok(len(_lines) == 1 and "cannot be saved" in _lines[0], "and is reported once: %s" % _lines)
+os.unlink(bbquiet.STATE)
+
 
 # ---- passes that lose the four-hour lock ---------------------------------------------
 # Client 10.0.3.1075 loses its four-hour lock under Wine on every pass while large
