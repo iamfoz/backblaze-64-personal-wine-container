@@ -47,7 +47,8 @@ bb_ws_state() {
 }
 
 # 1 or 0 as chosen, before interlocks: the store when it names the switch,
-# otherwise the container variable.
+# otherwise the container variable. Letter case and spaces around a variable's
+# value do not matter, as in bbwine.py.
 bb_ws_chosen() {
     _ws_v=""
     if [ -f "$BB_WS_STORE" ]; then
@@ -55,6 +56,7 @@ bb_ws_chosen() {
     fi
     if [ -z "$_ws_v" ]; then
         eval "_ws_v=\"\${$1:-}\""
+        _ws_v="$(printf '%s' "$_ws_v" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
     fi
     case "$_ws_v" in 1|on|true|yes) echo 1 ;; *) echo 0 ;; esac
 }

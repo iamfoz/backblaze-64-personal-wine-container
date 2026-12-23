@@ -184,6 +184,11 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   client is not running is resumed once it is back. The check for the client also no longer takes
   startapp.sh's copy and search of the program files, which come just before the launch, for the
   client itself.
+- A Wine switch's container variable is read the same way at start-up as on the Settings tab. Set
+  to `True` or `ON`, or with a space beside the value, a switch showed as on in the Settings tab
+  while the container started with it off. For `WINE_SERVICE_TOKEN` that also pinned the client to
+  10.0.1.1069 when `BACKBLAZE_VERSION` was empty. Letter case and spaces around the value no longer
+  matter.
 - The part bars in the compact multi-part view stay within their row. Each part had a cell of
   at least 2px, so a 6,835-part file drew a bar several screens wide and pushed the page
   sideways. When a file has more parts than the bar has room for, each cell now stands for a

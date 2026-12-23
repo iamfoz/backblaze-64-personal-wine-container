@@ -80,6 +80,17 @@ is "source: setting for a stored switch" "$(ws sh -c '. "$0"; bb_ws_source WINE_
 is "source: variable for the rest" "$(ws sh -c '. "$0"; bb_ws_source WINE_SOCK_SEND_READY' "$LIB")" "variable"
 rm -f "$STORE"
 
+# A container variable means the same here and on the Settings tab, which
+# reads it with _on() in bbwine.py: any letter case, spaces around it or not.
+chosen(){ ws WINE_CASE_CACHE="$1" sh -c '. "$0"; bb_ws_chosen WINE_CASE_CACHE' "$LIB"; }
+page(){ PYTHONPATH="$ROOT/rootfs/usr/local/lib/bb-monitor" python3 -B -c 'import sys, bbwine; print(int(bbwine._on(sys.argv[1])))' "$1"; }
+for v in 1 on true yes True ON Yes ' 1' 'on '; do
+    is "variable '$v': on, at start-up and on the page" "$(chosen "$v") $(page "$v")" "1 1"
+done
+for v in 0 off False 2 'o n' ''; do
+    is "variable '$v': off, at start-up and on the page" "$(chosen "$v") $(page "$v")" "0 0"
+done
+
 out="$(ws WINE_SOCK_SEND_READY=0 WINE_SOCK_FDWRITE_REARM=1 sh -c '. "$0"; bb_ws_resolve' "$LIB" | grep FDWRITE)"
 is "the re-arm needs the writability fix: off with it" "$(echo "$out" | cut -d' ' -f2)" "0"
 case "$out" in *"needs WINE_SOCK_SEND_READY"*) echo "PASS and says why";; *) echo "FAIL no reason given: $out"; FAILED=$((FAILED+1));; esac
@@ -121,6 +132,8 @@ rm -f "$FX/log"
 is "startapp: beta defaults exported" "$(runblock $BETA BACKBLAZE_VERSION=)" \
    "BACKBLAZE_VERSION= WINE_CASE_CACHE=1 WINE_HEAP_LFH_REUSE=1 WINE_OFD_LOCKS=1 WINE_SERVICE_TOKEN=1 WINE_SKIP_ANON_STATFS=1 WINE_SOCK_FDWRITE_REARM=1 WINE_SOCK_SEND_READY=1 "
 is "startapp: applied file records them for the restart notice" "$(grep -c '=' "$APPLIED")" "7"
+is "startapp: a token set to True stays on and pins no client" "$(runblock WINE_SERVICE_TOKEN=True BACKBLAZE_VERSION= | tr ' ' '\n' | grep -E '^(BACKBLAZE_VERSION|WINE_SERVICE_TOKEN)=' | tr '\n' ' ')" \
+   "BACKBLAZE_VERSION= WINE_SERVICE_TOKEN=1 "
 echo '{"WINE_SERVICE_TOKEN": "0"}' > "$STORE"
 is "startapp: token off with no pin pins the client" "$(runblock $BETA BACKBLAZE_VERSION= | tr ' ' '\n' | grep -E '^(BACKBLAZE_VERSION|WINE_SERVICE_TOKEN)=' | tr '\n' ' ')" \
    "BACKBLAZE_VERSION=10.0.1.1069 WINE_SERVICE_TOKEN=0 "
