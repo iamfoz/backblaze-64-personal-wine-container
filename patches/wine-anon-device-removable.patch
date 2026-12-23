@@ -4,17 +4,18 @@ get_device() keeps a device object only while a file on that device is
 open, so a client that opens files one at a time, as Backblaze does while
 it scans, creates the device again for every file, and each time
 is_device_removable() calls fstatfs() to look for a CD (iso9660, udf).
-Those file systems need a block device. One on an anonymous device
-(major 0: FUSE, ZFS, NFS, tmpfs, overlayfs, btrfs subvolumes) can never
-be removable by this test, so the answer is the same without asking.
+Those file systems need a block device, so a file system on an anonymous
+device (major 0: FUSE, ZFS, NFS, tmpfs, overlayfs, btrfs subvolumes) is
+not one of them, and the answer is the same without asking. The exception
+is 9p, which can pass on the host's file system type: a disc shared into
+a virtual machine that way is no longer reported as removable.
 (The third type, supermount, was an out-of-tree wrapper for 2.4 and 2.6
 kernels; no current kernel has it.)
 
 On Unraid's user shares (shfs, FUSE) each fstatfs() is a round trip to
 the daemon, and on a share with a ZFS cache pool shfs answers it by
-running "sh -c 'zfs get available,used <pool>'". A scanning client made
-wineserver call fstatfs() about 120 times a second, which cost the host
-about 0.9 CPU cores of fork, exec and ZFS ioctl work.
+running "sh -c 'zfs get available,used <pool>'". On a live scan, skipping
+the call cut the host's zfs processes from about 112 to 24 a second.
 
 --- a/server/fd.c
 +++ b/server/fd.c

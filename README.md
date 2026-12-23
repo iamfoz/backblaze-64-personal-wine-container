@@ -652,7 +652,7 @@ faster, and Experimental makes Wine behave unlike Windows on purpose.
 |`WINE_OFD_LOCKS`| Fix | on | on | Lets wineserver close files the client closed, so its database stops leaking descriptors (issue #13). |
 |`WINE_CASE_CACHE`| Performance | off | on | Decides case sensitivity once per device. On Unraid user shares the check it replaces took half of a scan's time. |
 |`WINE_HEAP_LFH_REUSE`| Fix | on | on | Lets Wine's heap reuse memory the client has freed, as Windows does. On a 15-million-file backup `bztransmit` went from 27 GB to 6.5 GB. |
-|`WINE_SKIP_ANON_STATFS`| Performance | off | on | Skips wineserver's CD check on FUSE, ZFS and other anonymous devices. On Unraid user shares with a ZFS cache pool that check made shfs start a `zfs` process for every file the client opened. |
+|`WINE_SKIP_ANON_STATFS`| Performance | off | on | Skips wineserver's CD check on FUSE, ZFS and other file systems with no block device. On Unraid user shares with a ZFS cache pool, that check made shfs start a `zfs` process each time the client opened a file with nothing else open under `/mnt/user`. `latest-patched` takes it when the beta is next promoted. |
 |`MOUNTPOINTS_AS_DIRS`| Experimental | off | off | ZFS datasets inside a drive as plain folders. Per drive; see [Environment Variables](#environment-variables). |
 
 Two switches depend on others. The re-arm stays off unless the writability fix is on.
