@@ -164,6 +164,13 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- Restarting the container before signing in to Backblaze brings the installer back. The program
+  files are put in place before the sign-in window opens, and the next start took them to mean that
+  Backblaze was installed: it opened a control panel without an account, and so did every start
+  after it. This affected images that do not pin a client version, `:beta` among them. A start that
+  finds neither an account nor a client version file now runs the installer again, with automatic
+  updates off as well, so a folder that is already stuck recovers. A client that is signed in is
+  started as before.
 - Quiet hours remembers its pause when the container restarts. The monitor kept it in memory
   only, so after a restart inside a window, an image update for example, nothing started the
   backup again when the window ended, and it stayed paused until the client's own deadline, up to

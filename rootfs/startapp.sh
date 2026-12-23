@@ -3,6 +3,7 @@ set -x
 
 # Define globals
 local_version_file="${WINEPREFIX}dosdevices/c:/ProgramData/Backblaze/bzdata/bzreports/bzserv_version.txt"
+account_file="${WINEPREFIX}dosdevices/c:/ProgramData/Backblaze/bzdata/bzinfo.xml"
 install_exe_path="${WINEPREFIX}dosdevices/c:/"
 log_file="${STARTUP_LOGFILE:-${WINEPREFIX}dosdevices/c:/backblaze-wine-startapp.log}"
 
@@ -388,7 +389,18 @@ start_app() {
     sleep infinity
 }
 
-if [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ]; then
+# Whether the last install stopped before the account sign-in was finished.
+# fetch_and_install puts the program files in place before bzdoinstall.exe
+# asks for the account, so bzbui.exe is there either way. A finished install
+# also has bzinfo.xml, which holds the account, and a version file. With
+# neither, the client opens a control panel without an account and never asks
+# for one. Both have to be missing: if only one is, this was a working install,
+# and it is left alone.
+install_unfinished() {
+    [ ! -e "$account_file" ] && [ ! -e "$local_version_file" ]
+}
+
+if [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ] && ! install_unfinished; then
     check_url_validity() {
         url="$1"
         if http_code=$(curl -s -o /dev/null -w "%{http_code}" "$url"); then
@@ -482,7 +494,9 @@ if [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ]; then
         log_message "UPDATER: FORCE_LATEST_UPDATE=false, keeping the installed version without checking for updates"
         start_app
     fi
-else # Client currently not installed
+else # Client not installed, or its sign-in never finished
+    [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ] &&
+        log_message "INSTALLER: the last install stopped before the sign-in was finished - running the installer again"
     fetch_and_install &&
     start_app
 fi
