@@ -83,6 +83,9 @@ jobs:
 
   build:
     needs: tests
+    # Test branch: run by hand, only the beta job below runs, so :ubuntu24 and
+    # :ubuntu26 are not republished from here.
+    if: github.event_name != 'workflow_dispatch'
     # Not ubuntu-latest, which since November 2026 is Ubuntu 26.04 with Docker
     # 29.4.2. That Docker's default seccomp profile blocks socketcall(2), which the
     # 32-bit part of WineHQ's Wine in the ubuntu24 image needs, so the smoke test
@@ -302,7 +305,7 @@ jobs:
           context: .
           file: ./Dockerfile.beta
           build-args: |
-            DOCKER_IMAGE_VERSION=beta
+            DOCKER_IMAGE_VERSION=beta-wine12
             BUILD_REV=${{ github.sha }}
             BUILD_NUMBER=${{ github.run_number }}
           load: true
@@ -390,12 +393,13 @@ jobs:
           context: .
           file: ./Dockerfile.beta
           build-args: |
-            DOCKER_IMAGE_VERSION=beta
+            DOCKER_IMAGE_VERSION=beta-wine12
             BUILD_REV=${{ github.sha }}
             BUILD_NUMBER=${{ github.run_number }}
           push: true
           platforms: linux/amd64
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta
+          # Test branch: its own tag, never :beta.
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta-wine12
           cache-from: type=local,src=/tmp/.buildx-cache-beta
           cache-to: type=local,dest=/tmp/.buildx-cache-beta,mode=max
 
@@ -414,7 +418,7 @@ jobs:
   # overwrite a WineHQ tag.
   patched:
     needs: tests
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
