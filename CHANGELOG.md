@@ -183,6 +183,8 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - The Tools tab says what `bb-doctor --fix` can change. It promised to repair the reported Windows
   version, which only a restart does, and the question before a repair left out that it can change
   Backblaze's identity file on a drive, start the service again or stop a stuck upload.
+- The "Copy status summary" button on the Status tab works when files have been skipped. The count
+  of skipped files was written over it.
 - Quiet hours remembers its pause when the container restarts. The monitor kept it in memory
   only, so after a restart inside a window, an image update for example, nothing started the
   backup again when the window ended, and it stayed paused until the client's own deadline, up to

@@ -17,7 +17,7 @@ stood up on a development machine.
 
 Run:  python3 tests/test-beta.py
 """
-import calendar, contextlib, importlib.util, io, json, os, shutil, subprocess, sys, tempfile, threading, time
+import calendar, contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 import urllib.error
 from importlib.machinery import SourceFileLoader
 
@@ -160,6 +160,16 @@ _web_path = os.path.join(BETA, "bin", "bb-monitor-web")
 _spec = importlib.util.spec_from_loader("bbweb", SourceFileLoader("bbweb", _web_path))
 bbweb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bbweb)
+
+# A page's script finds an element by its id, and gets the first one that has it.
+# On the Status page the copy button and the count below it were both "summary",
+# so with files skipped the count was written over the button.
+for _name in ("KEYS_HTML", "SETTINGS_HTML", "STATUS_HTML", "TOOLS_HTML", "INDEX_HTML"):
+    _page = getattr(bbweb, _name)
+    _sought = set(re.findall(r"getElementById\('([\w-]+)'\)", _page))
+    _twice = sorted(i for i in _sought
+                    if len(re.findall(r'(?<![\w-])id="%s"' % re.escape(i), _page)) > 1)
+    ok(_sought and not _twice, "%s: an id its script looks up is on one element (%r)" % (_name, _twice))
 
 payload = {
     "ok": True, "rate_bytes_per_sec": 12345,

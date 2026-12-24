@@ -1939,7 +1939,7 @@ them.</p>
 
 <div id="some" hidden>
   <div class="panel">
-    <div id="summary"></div>
+    <div id="skipcount"></div>
     <div class="chips" id="chips"></div>
     <p id="trunc" class="dim" style="margin:10px 0 0" hidden></p>
   </div>
@@ -2000,7 +2000,7 @@ function render(){
   if (list && list.reasons) { reasons = list.reasons; }
   else { files.forEach(function(f){ reasons[f.reason] = (reasons[f.reason] || 0) + 1; }); }
   var total = list.total;
-  document.getElementById('summary').innerHTML =
+  document.getElementById('skipcount').innerHTML =
     '<strong>' + total + (total === 1 ? ' file' : ' files') + ' skipped.</strong>';
 
   var names = Object.keys(reasons).sort(function(a, b){ return reasons[b] - reasons[a]; });
