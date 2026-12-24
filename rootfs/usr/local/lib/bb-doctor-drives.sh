@@ -57,6 +57,9 @@ if [ -r "$_mp_lib" ] && [ -r "${BB_WS_LIB:-/usr/local/lib/bb-wine-switches.sh}" 
    && [ "$(. "${BB_WS_LIB:-/usr/local/lib/bb-wine-switches.sh}"; bb_ws_state WINE_MOUNTPOINTS_AS_DIRS)" != absent ]; then
     _mp_offer=1
 fi
+# Whether the client can write to .bzvol, the one folder it needs to on a drive.
+_da_lib="${BB_DRIVE_ACCESS_LIB:-/usr/local/lib/bb-drive-access.sh}"
+[ -r "$_da_lib" ] && . "$_da_lib"
 for _link in "${PREFIX}dosdevices"/[d-z]:; do
     [ -L "$_link" ] || continue
     _root="$(readlink -f "$_link" 2>/dev/null)"
@@ -106,6 +109,38 @@ for _link in "${PREFIX}dosdevices"/[d-z]:; do
     else
         OK "${_letter}: ${_root} readable, ${_seen} top-level entr$([ "$_seen" = 1 ] && echo y || echo ies) sampled"
     fi
+
+    # -- Somewhere to write ---------------------------------------------------------
+    # The client reads a drive and writes only to .bzvol at its top, so a drive can
+    # be mounted read-only with that folder mounted again over it. With nowhere to
+    # write, the client refuses a new drive, and this used to say only that it had
+    # not taken ownership of it.
+    _access=open
+    [ -r "$_da_lib" ] && _access="$(bb_drive_access "$_root")"
+    case "$_access" in
+        protected)
+            _inside="$(bb_drive_writable_inside "$_root")"
+            if [ -z "$_inside" ]; then
+                OK "${_letter}: read-only to this container, apart from the .bzvol folder the client writes to"
+            else
+                WARN "${_letter}: is mounted read-only, but $(printf '%s\n' "$_inside" | grep -c .) file system(s) mounted inside it can still be written to: $(printf '%s\n' "$_inside" | head -5 | tr '\n' ' ')"
+                NOTE "Docker makes those read-only as well from version 25, on Linux 5.12 or later."
+            fi ;;
+        read-only)
+            BAD "${_letter}: is mounted read-only, with no .bzvol folder that the client can write to. It needs one to back the drive up"
+            NOTE "mount that folder as well, on top of the drive: -v <host folder>/.bzvol:${_root}/.bzvol"
+            NOTE "See \"Read-only drives\" in the README." ;;
+        denied)
+            if [ -d "${_root}/.bzvol" ]; then
+                BAD "${_letter}: user $(id -u) cannot write to ${_root}/.bzvol, which the client needs to back the drive up"
+                NOTE "owner and mode: $(stat -c '%U:%G %a' "${_root}/.bzvol" 2>/dev/null || echo unknown). Correct the owner on the host:"
+                NOTE "  chown -R $(id -u):$(id -g) '<host folder>/.bzvol'"
+            else
+                BAD "${_letter}: user $(id -u) cannot create a .bzvol folder in ${_root}, which the client needs to back the drive up"
+                NOTE "owner and mode: $(stat -c '%U:%G %a' "$_root" 2>/dev/null || echo unknown). Correct USER_ID/GROUP_ID, or create the folder on the host:"
+                NOTE "  mkdir '<host folder>/.bzvol' && chown $(id -u):$(id -g) '<host folder>/.bzvol'"
+            fi ;;
+    esac
 
     # -- Folders that are separate filesystems -------------------------------------
     # The client does not cross a mount point inside a drive: to it that is
@@ -240,7 +275,8 @@ for _link in "${PREFIX}dosdevices"/[d-z]:; do
     _vols="${BZ}/bzvolumes.xml"
     _hex="$(printf '%s:\\' "$_letter" | od -An -tx1 | tr -d ' \n')"
     if [ ! -d "$_vol" ]; then
-        NOTE "${_letter}: no .bzvol yet. The client has not taken ownership of this drive"
+        # With nowhere to write it never will, and the check above has said so.
+        [ "$_access" = open ] && NOTE "${_letter}: no .bzvol yet. The client has not taken ownership of this drive"
     elif [ ! -r "$_vols" ]; then
         NOTE "${_letter}: .bzvol present, but bzvolumes.xml is not readable, so identity is not checked"
     else

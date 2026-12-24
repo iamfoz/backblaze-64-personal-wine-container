@@ -20,24 +20,31 @@ IMAGE="${1:?usage: smoke-test.sh <image>}"
 NAME="bb-smoke-$$"
 CONFIG="$(mktemp -d)"
 DRIVE="$(mktemp -d)"
+RODRIVE="$(mktemp -d)"
 TIMEOUT="${SMOKE_TIMEOUT:-420}"
 
 cleanup() {
     echo "--- container log (tail) ---"
     docker logs "$NAME" 2>&1 | tail -60 || true
     docker rm -f "$NAME" >/dev/null 2>&1 || true
-    sudo rm -rf "$CONFIG" "$DRIVE" 2>/dev/null || rm -rf "$CONFIG" "$DRIVE" 2>/dev/null || true
+    sudo rm -rf "$CONFIG" "$DRIVE" "$RODRIVE" 2>/dev/null || rm -rf "$CONFIG" "$DRIVE" "$RODRIVE" 2>/dev/null || true
 }
 trap cleanup EXIT
 
 fail() { echo "SMOKE FAIL: $*" >&2; exit 1; }
 
 echo "hello from the smoke test" > "$DRIVE/canary.txt"
+# mktemp makes the folder private to the user running this, and the container's
+# user has to be able to reach the .bzvol folder inside it.
+echo "hello from the read-only drive" > "$RODRIVE/canary.txt"
+chmod 755 "$RODRIVE"
 
 echo "== starting $IMAGE =="
 docker run -d --name "$NAME" \
     -v "$CONFIG:/config" \
     -v "$DRIVE:/drive_d" \
+    -v "$RODRIVE:/drive_e:ro" \
+    -v "$RODRIVE/.bzvol:/drive_e/.bzvol" \
     -e DISABLE_AUTOUPDATE=true \
     "$IMAGE" >/dev/null
 
@@ -59,6 +66,23 @@ docker exec "$NAME" test -e "/config/wine/dosdevices/d:" \
     || fail "/drive_d was not mapped to a Wine drive letter"
 docker exec "$NAME" sh -c 'cat "/config/wine/dosdevices/d:/canary.txt"' | grep -q "hello from the smoke test" \
     || fail "mapped drive is not readable through the Wine prefix"
+
+# E: is a new drive mounted read-only with .bzvol on top, the way the README has
+# it. Docker created that folder as root, so this fails unless the container gave
+# it to the client's user.
+echo "== checking a read-only drive =="
+docker exec --user app "$NAME" sh -c 'touch /drive_e/.bzvol/canary && rm /drive_e/.bzvol/canary' \
+    || fail "the client's user cannot write to .bzvol on a read-only drive"
+docker exec --user app "$NAME" grep -q "hello from the read-only drive" /drive_e/canary.txt \
+    || fail "the read-only drive is not readable"
+if docker exec "$NAME" sh -c 'echo changed > /drive_e/canary.txt' 2>/dev/null; then
+    fail "a file on the read-only drive could be changed"
+fi
+# Read first and searched afterwards: bb-doctor exits with 1 when it finds any
+# problem, which would fail a pipeline here whatever it says about this drive.
+report="$(docker exec "$NAME" sh -c 'bb-doctor 2>/dev/null' || true)"
+grep -q "E: read-only to this container, apart from the .bzvol folder" <<<"$report" \
+    || fail "bb-doctor does not recognise the read-only drive"
 
 echo "== checking the bundled tools =="
 docker exec "$NAME" python3 -c "import curses" \

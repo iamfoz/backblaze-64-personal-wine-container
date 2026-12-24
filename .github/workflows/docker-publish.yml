@@ -72,6 +72,8 @@ jobs:
         run: bash tests/test-watchdog.sh
       - name: Test when start-up runs the Backblaze installer
         run: bash tests/test-installer.sh
+      - name: Test read-only drives and who owns a new .bzvol folder
+        run: bash tests/test-drive-access.sh
       - name: Test the Wine patch switches and their interlocks
         run: bash tests/test-switches.sh
       # The web interface: key scopes, the file-name gate on /api/v1, the settings

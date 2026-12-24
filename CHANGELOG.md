@@ -11,6 +11,15 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Added
 
+- Drives can be mounted read-only, so that nothing in the container can change or delete the files
+  it backs up. Backblaze writes only to the `.bzvol` folder at the top of a drive, so that folder is
+  mounted again on top, read-write; the README has the two mounts under "Read-only drives". On a new
+  drive Docker creates the folder as root, and the client then refused the drive. The container now
+  gives an empty `.bzvol` that belongs to root to the user the client runs as. `bb-doctor` and the
+  start-up log say which drives are read-only, and name one the client can't write to, whether from
+  a read-only mount or the wrong owner. `bb-doctor` used to say only that the client had not taken
+  ownership of it. It also warns when file systems inside a read-only drive, such as ZFS datasets,
+  are still writable, as Docker before 25 leaves them (issue #18).
 - `wine-anon-device-removable.patch` and its switch, `WINE_SKIP_ANON_STATFS` (Performance):
   wineserver no longer calls `fstatfs()` to look for a CD on anonymous devices (FUSE, ZFS, NFS,
   tmpfs, overlayfs), since a CD needs a block device. One case changes: a disc shared into a virtual

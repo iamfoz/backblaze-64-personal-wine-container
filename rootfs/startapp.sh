@@ -57,6 +57,26 @@ for x in {d..z}; do
     fi
 done
 
+# Say which drives are protected from everything in this container, and which
+# ones the client will refuse because it has nowhere to write on them. A drive
+# mounted read-only needs its .bzvol folder mounted again on top of it.
+if [ -r /usr/local/lib/bb-drive-access.sh ]; then
+    . /usr/local/lib/bb-drive-access.sh
+    for x in {d..z}; do
+        test -d "/drive_${x}" || continue
+        _da_letter="$(printf '%s' "$x" | tr 'a-z' 'A-Z')"
+        # Traced, the check would add a dozen lines to the log for each drive.
+        case "$({ set +x; } 2>/dev/null; bb_drive_access "/drive_${x}")" in
+            protected)
+                log_message "DRIVE: ${_da_letter}: is mounted read-only, with a .bzvol folder that Backblaze can write to" ;;
+            read-only)
+                log_message "DRIVE: ${_da_letter}: is read-only and has no .bzvol folder that Backblaze can write to, which it needs to back the drive up. Mount that folder too: -v <host folder>/.bzvol:/drive_${x}/.bzvol" ;;
+            denied)
+                log_message "DRIVE: ${_da_letter}: user $(id -u) cannot write to /drive_${x}/.bzvol, which Backblaze needs to back the drive up. Run bb-doctor for the repair" ;;
+        esac
+    done
+fi
+
 # Which drives show their mount points (ZFS datasets) as plain folders, so the
 # client backs up what is inside them. The fork's Wine (the beta and
 # :latest-patched) reads WINE_MOUNTPOINTS_AS_DIRS once per process and every

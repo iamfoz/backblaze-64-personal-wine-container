@@ -12,7 +12,8 @@ chmod +x /startapp.sh \
     /usr/local/bin/bb-health /usr/local/bin/bb-watchdog /usr/local/bin/bb-version \
     /usr/local/bin/bb-doctor /usr/local/bin/bb-report /usr/local/bin/bb-apikey \
     /usr/local/bin/bb-settings \
-    /etc/services.d/bb-watchdog/run /etc/services.d/bb-monitor-web/run
+    /etc/services.d/bb-watchdog/run /etc/services.d/bb-monitor-web/run \
+    /etc/cont-init.d/86-bzvol-owner.sh
 
 # Wire the web interface (bb-monitor-web, proxied from loopback) into the base
 # image's nginx server block. default_site.conf is included directly from
@@ -45,6 +46,7 @@ bash -n /startapp.sh
 grep -q BACKBLAZE_VERSION /startapp.sh
 grep -q bb-wine-switches.sh /startapp.sh
 grep -q bb-mountpoints.sh /startapp.sh
+grep -q bb-drive-access.sh /startapp.sh
 grep -q /usr/local/lib/installer-redraw.exe /startapp.sh
 test -s /usr/local/lib/installer-redraw.exe
 sh -n /usr/local/bin/bb-doctor
@@ -57,6 +59,8 @@ grep -q "swap to absorb the peaks" /usr/local/bin/bb-doctor
 grep -q FROZEN /usr/local/bin/bb-health
 sh -n /usr/local/lib/bb-wine-switches.sh
 sh -n /usr/local/lib/bb-mountpoints.sh
+sh -n /usr/local/lib/bb-drive-access.sh
+sh -n /etc/cont-init.d/86-bzvol-owner.sh
 python3 -m py_compile /usr/local/bin/bb-report /usr/local/bin/bb-monitor-web
 grep -q _bzcli_settings /usr/local/bin/bb-report
 for f in /usr/local/lib/bb-monitor/*.py; do python3 -m py_compile "$f"; done

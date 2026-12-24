@@ -42,6 +42,8 @@ In the Backblaze window, open **Settings** and tick the drive under **Hard Drive
 
 If the drive is a ZFS pool, or holds other file systems, see [Volumes](../README.md#volumes).
 
+Backblaze also refuses a drive if it can't write to the `.bzvol` folder at the top of it. `bb-doctor` names the drive and gives the repair. If you mounted the drive read-only, see [Read-only drives](../README.md#read-only-drives).
+
 ### The backup stays on "Producing file lists" for hours
 
 Backblaze stops listing a disk at the first folder it can't open, and backs up nothing after it. The cause is usually a name that Linux allows and Windows doesn't, such as one with a quote in it or a dot at the end, or a folder the container's user can't read. `bb-doctor` names the folder and the reason.

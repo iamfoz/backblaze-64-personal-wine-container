@@ -28,7 +28,7 @@ You need:
 
 - An x86-64 host with Docker. Arm machines can't run it, because the client is an x86-64 Windows program. Avoid Docker 29.4.2, which [blocks a system call that Wine needs](docs/troubleshooting.md#backblaze-never-opens-and-the-log-says-wine-socket--function-not-implemented) in most of the images.
 - A Backblaze account. The container counts as one computer. It starts on Backblaze's free trial and then needs its own licence.
-- Read and write access to the files you back up, because Backblaze keeps a small folder at the top of each drive. The container can therefore change or delete your files, so give it only the folders you want backed up.
+- Read access to the files you back up, and write access to the small `.bzvol` folder that Backblaze keeps at the top of each drive. With an ordinary mount the container can also change or delete your files, so give it only the folders you want backed up, or use [read-only drives](#read-only-drives).
 - Enough memory for the number of files. Their total size hardly matters.
 
 | Files backed up | Peak memory | Comfortable host memory |
@@ -225,11 +225,28 @@ A key can do only what you allow. One with `read` alone can't see file names or 
 | `/config` | Wine, the Backblaze client, your settings and the record of what has been backed up. Keep it when you update. |
 | `/drive_d` to `/drive_z` | The folders to back up. Each one appears to Backblaze as the drive with that letter, so `/drive_d` is `D:`. |
 
-- Mount drives read-write. Backblaze puts a `.bzvol` folder at the top of each one. A read-only drive can't be backed up.
+- Backblaze puts a `.bzvol` folder at the top of each drive and has to be able to write to it. The rest of the drive can be [read-only](#read-only-drives).
 - Never delete `.bzvol`. Backblaze's own note in that folder says that doing so removes the drive's files from your backup.
 - Keep each folder on the same letter. If the letter changes, Backblaze treats it as a new drive and uploads it all again.
 - Leave some free space on each drive. Files over about 100 MB are copied to `.bzvol` in 10 MB parts while they upload.
 - Map ZFS shares one by one. Backblaze doesn't look inside other file systems mounted within a drive, and on an Unraid ZFS pool every share is one. As a drive, `/mnt/cache` backs up nothing, while `/mnt/cache/photos` works. On an image with patched Wine, the "Datasets as folders" setting lets one drive cover the whole pool.
+
+### Read-only drives
+
+You can stop everything in the container from changing or deleting your files. Mount the folder read-only, then mount its `.bzvol` folder again on top:
+
+```bash
+  -v /path/to/files:/drive_d:ro \
+  -v /path/to/files/.bzvol:/drive_d/.bzvol \
+```
+
+In Compose, add the same two mounts under `volumes`. On Unraid, edit the drive's path and set **Access Mode** to **Read Only**. Then add a second path with `/drive_d/.bzvol` as the **Container Path**, the share's own `.bzvol` folder as the **Host Path** and **Read/Write** as the **Access Mode**.
+
+- You can do this with a new drive or one that's already backed up. Backblaze sees the same drive and the same files either way.
+- You don't have to create `.bzvol`. On a new drive Docker does that, and the container gives it to the user Backblaze runs as.
+- Backblaze can't restore files to a read-only drive. Restore them to another folder, or mount the drive read-write until you've finished.
+- File systems mounted inside the folder, such as ZFS datasets, are read-only as well with Docker 25 or later on Linux 5.12 or later. Older versions leave them writable, and `bb-doctor` warns you if so.
+- `bb-doctor` shows which drives are read-only and names any that Backblaze can't write to.
 
 ## Environment variables
 

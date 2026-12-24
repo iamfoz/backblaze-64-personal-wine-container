@@ -22,7 +22,7 @@ The stable images stay on client 10.0.1.1069 because newer clients can't finish 
 
 | Variable | Default | What it does |
 |---|---|---|
-| `USER_ID` | `1000` (`99` in the Unraid template) | The user the client runs as. It must be able to read your files and write to the top folder of each drive. |
+| `USER_ID` | `1000` (`99` in the Unraid template) | The user the client runs as. It must be able to read your files and write to the top folder of each drive. On a [read-only drive](../README.md#read-only-drives) it only needs to write to `.bzvol`. |
 | `GROUP_ID` | `1000` (`100` in the Unraid template) | The group the client runs as. |
 | `SUP_GROUP_IDS` | empty | More group numbers for that user, separated by commas. |
 | `UMASK` | `0022` | The permissions mask for new files. |
