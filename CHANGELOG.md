@@ -193,6 +193,8 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - The "Copy status summary" button on the Status tab works when files have been skipped. The count
   of skipped files was written over it.
 - Password boxes on the Settings tab follow the theme. They were white on the dark ones.
+- The clock in each quiet hours time box can be seen. The browser drew it in black, and every theme
+  is dark. The up and down arrows in number boxes no longer sit on a white block either.
 - Quiet hours remembers its pause when the container restarts. The monitor kept it in memory
   only, so after a restart inside a window, an image update for example, nothing started the
   backup again when the window ended, and it stayed paused until the client's own deadline, up to

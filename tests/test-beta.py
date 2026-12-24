@@ -174,6 +174,13 @@ for _name in ("KEYS_HTML", "SETTINGS_HTML", "STATUS_HTML", "TOOLS_HTML", "INDEX_
     if 'type="password"' in _page:
         ok(re.search(r"input\[type=text\],input\[type=password\]\{[^}]*background:var\(--bg\)", _page),
            "%s: a password box takes the theme's colours, as a text box does" % _name)
+    # The browser draws the clock in a time box, in black unless told the box is dark.
+    if 'type="time"' in _page:
+        ok(re.search(r"input\[type=time\][^{}]*\{[^}]*color-scheme:dark", _page),
+           "%s: a time box tells the browser it is dark, so its clock can be seen" % _name)
+_backgrounds = re.findall(r"--bg:#([0-9a-f]{6})", bbweb.THEME_CSS)
+ok(_backgrounds and all(max(bytes.fromhex(b)) < 0x60 for b in _backgrounds),
+   "every theme has a dark background, as the time boxes say (%s)" % ", ".join(_backgrounds))
 
 payload = {
     "ok": True, "rate_bytes_per_sec": 12345,
