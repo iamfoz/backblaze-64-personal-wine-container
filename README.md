@@ -132,6 +132,9 @@ Every image is at `ghcr.io/iamfoz/backblaze-personal-wine`. Start with `latest`.
 
 To switch, change the tag and keep the same `/config` folder. Copy that folder first: a newer Wine upgrades it, and an older Wine may not be able to use it afterwards.
 
+> [!WARNING]
+> Only go back to that copy if no backup has run since you made it. An older copy no longer matches Backblaze's records, which can cause a [safety freeze](https://www.backblaze.com/computer-backup/docs/safety-freeze): backups stop, and you may have to upload everything again. If the older image can't use the folder you have, start with an empty one, sign in and choose [Inherit Backup State](https://www.backblaze.com/computer-backup/docs/use-the-inherit-backup-state-option). Never run two containers from copies of the same `/config`.
+
 The stable images follow the two newest long-term releases of Ubuntu. `latest` stays on the older of the two until its support ends.
 
 This page describes the `main` branch, which can be ahead of `latest`. The [changelog](CHANGELOG.md) lists what each release contains.

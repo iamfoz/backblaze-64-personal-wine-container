@@ -127,3 +127,6 @@ docker exec -it --user app Backblaze64 bb-settings export /config/bb64-settings.
 ```
 
 The file doesn't hold the backup's identity. To move a whole backup to another host, stop the container, copy its `/config` folder, and mount the same drives under the same letters, `.bzvol` folders included. You can also sign in on the new container and choose **Inherit Backup State** in Backblaze's settings window.
+
+> [!WARNING]
+> Once the new container has started, don't start the old one again. Running one backup from two places, or going back to an older copy of `/config` after a backup has run, can cause a [safety freeze](https://www.backblaze.com/computer-backup/docs/safety-freeze). Backups stop, and you may have to upload everything again.
