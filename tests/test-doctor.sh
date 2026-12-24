@@ -429,5 +429,22 @@ OUT="$(wsrun)"
 grep -q "service token" <<<"$OUT" && { echo "FAIL token: mentioned with no switches applied (WineHQ's Wine)"; FAILED=$((FAILED+1)); } || echo "PASS token: not mentioned on WineHQ's Wine"
 rm -f "$BZ/bzreports/bzserv_version.txt" "$FX/wine-now" "$FX/wine-high"
 
+# ---- the control panel's images ---------------------------------------------------
+# startapp.sh copies each image to the name the client's programs ask for, and the
+# doctor has to look for the same ones. It used to work the names out from the
+# files on disk, and told a sound install that two were missing.
+BBD="$PFX/drive_c/Program Files/Backblaze"
+printf 'MZ\0windows-cloud-4x.gif\0windows-computer-4x_dm.gif\0bzbui_skin_bg-4x.gif\0' > "$BBD/bzbui.exe"
+for f in windows_cloud_4x windows_computer_4x_dm bzbui_skin_bg_4x unused_art_4x; do echo "$f" > "$BBD/$f.gif"; done
+images(){ (cd "$BBD" && ls | grep -e '-4x' | tr '\n' ' '); }
+WANTED="bzbui_skin_bg-4x.gif windows-cloud-4x.gif windows-computer-4x_dm.gif "
+has "$(run)" "3 skin alias(es) missing" "images: the ones the client asks for and lacks are counted"
+( WINEPREFIX="$PFX"; eval "$(awk '/^create_skin_aliases\(\)/{on=1} on{print} on && /^}/{exit}' "$HERE/../rootfs/startapp.sh")"; create_skin_aliases )
+[ "$(images)" = "$WANTED" ] && echo "PASS images: the start-up script makes those three" || { echo "FAIL images: the start-up script made: $(images)"; FAILED=$((FAILED+1)); }
+has "$(run)" "\[ ok \] control panel skin aliases present" "images: and then the doctor finds none missing"
+rm -f "$BBD"/*-4x*.gif
+has "$(run --fix)" "fixed: recreated 3 skin alias(es)" "images: --fix makes them"
+[ "$(images)" = "$WANTED" ] && echo "PASS images: the same three, and no others" || { echo "FAIL images: --fix made: $(images)"; FAILED=$((FAILED+1)); }
+
 echo "$FAILED failures"
 exit $(( FAILED > 0 ? 1 : 0 ))

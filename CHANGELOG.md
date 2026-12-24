@@ -176,6 +176,10 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   language menu or the Next button. The installer now runs through a small program,
   `installer-redraw.exe`, that has it draw its window again when its controls have moved. It is
   compiled from `build/installer-redraw.c` as each image is built.
+- `bb-doctor` no longer warns that two of the control panel's images are missing when none are. It
+  worked their names out from the files on disk, which gave two that the client never asks for and
+  left out 11 that it does. It now takes the names from the client's programs, as the container
+  does at each start, and `--fix` makes the same files.
 - Quiet hours remembers its pause when the container restarts. The monitor kept it in memory
   only, so after a restart inside a window, an image update for example, nothing started the
   backup again when the window ended, and it stayed paused until the client's own deadline, up to

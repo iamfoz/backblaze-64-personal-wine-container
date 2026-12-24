@@ -278,23 +278,27 @@ if [ -f "${BBDIR}/bzserv.exe" ]; then
             NOTE "re-run with --fix to start it. The container also tries every five minutes."
         fi
     fi
-    # The control panel needs hyphen-named skin aliases or it renders blank.
-    miss=0; linked=0
-    for g in "${BBDIR}"/*_4x.gif; do
-        [ -e "$g" ] || continue
-        alias_name="$(echo "$g" | sed 's/_4x\.gif$/-4x.gif/')"
-        if [ ! -e "$alias_name" ]; then
+    # The control panel asks for its images by hyphenated names and renders blank
+    # without them. The client ships them with underscores, and startapp.sh
+    # copies each to the name the binaries ask for. This takes the list from the
+    # binaries too, as create_skin_aliases does there. Worked out from the files on
+    # disk it had two names that nothing asks for, windows_cloud-4x.gif and
+    # windows_computer-4x.gif, so a sound install was told that two were missing.
+    miss=0; copied=0
+    for want in $(grep -aohE '[A-Za-z0-9_-]+-4x[A-Za-z0-9_]*\.gif' "${BBDIR}"/*.exe "${BBDIR}"/*.dll 2>/dev/null | sort -u); do
+        have="${BBDIR}/$(printf '%s' "$want" | tr '-' '_')"
+        if [ -f "$have" ] && [ ! -e "${BBDIR}/${want}" ]; then
             miss=$((miss+1))
-            if [ "$FIX" = 1 ] && ln -sf "$g" "$alias_name" 2>/dev/null; then
-                linked=$((linked+1))
+            if [ "$FIX" = 1 ] && cp -- "$have" "${BBDIR}/${want}" 2>/dev/null; then
+                copied=$((copied+1))
             fi
         fi
     done
     if [ "$miss" = 0 ]; then OK "control panel skin aliases present"
-    elif [ "$FIX" = 1 ] && [ "$linked" = "$miss" ]; then
+    elif [ "$FIX" = 1 ] && [ "$copied" = "$miss" ]; then
         FIXED "recreated ${miss} skin alias(es) - the control panel should render again"
     elif [ "$FIX" = 1 ]; then
-        BAD "could only recreate ${linked} of ${miss} skin alias(es) - check who owns ${BBDIR} (USER_ID/GROUP_ID)"
+        BAD "could only recreate ${copied} of ${miss} skin alias(es) - check who owns ${BBDIR} (USER_ID/GROUP_ID)"
     else WARN "${miss} skin alias(es) missing - the control panel may render blank. Re-run with --fix"
     fi
 else
