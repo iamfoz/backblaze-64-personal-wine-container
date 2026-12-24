@@ -76,7 +76,8 @@ def _touch(d, key, value, limit=_SEEN_MAX):
 _logged = {}                # file name -> True, an ordered set for the one-off log line
 _inflight = {}
 # Pushes that ended but whose completion line had not landed by the poll that
-# found them gone, kept for a few more polls: (name, size, part, thread, seen, tries)
+# found them gone, kept for a few more polls:
+# (name, size, part, thread, seen, uploads running, tries)
 _pending = []
 PENDING_POLLS = 5
 _recent = []
@@ -86,7 +87,17 @@ _rate_ema = 0.0
 # Throughput history for the ETA: (bytes, seconds) per completed transfer,
 # meaning a whole file, or a whole multi-part file once all its parts are in. Weighting by bytes/duration over the last several completions
 # is far steadier than the live 2s network-counter sample.
+#
+# The seconds are the transfer's share of the uploading: while six uploads run,
+# each has a sixth of every second. Counted at their full length, six files sent
+# side by side in one minute came to six minutes, and the ETA to six times the
+# truth.
 _completed_hist = deque(maxlen=10)
+# A multi-part file's share so far, by name, added up from poll to poll. The log
+# has only the time each part ended, and between two parts a file can wait
+# through hours of quiet, which are not time spent uploading.
+_upload_secs = {}
+_polled = 0.0               # when gather() last ran
 
 # ---- round-trip time to the storage pod ----------------------------------
 # Read from the kernel, not measured by us. Every established TCP connection
@@ -1748,17 +1759,24 @@ def gather(prev):
     # few parts short of its total (59/60, 57/60) in the completed table.
     ended = _pending[:]
     del _pending[:]
+    # The uploads running at the last poll share the time since then equally.
+    global _polled
+    running = len(_inflight)
+    share = max(0.0, ts - _polled) / running if running else 0.0
+    _polled = ts
     for xb, (nm, fs, part, thr, seen, ident) in _inflight.items():
+        if part > 0 and fs > part * 1.5:
+            _touch(_upload_secs, nm, _upload_secs.get(nm, 0.0) + share)
         if xb in cur and cur[xb][5] == ident:
             continue
-        ended.append((nm, fs, part, thr, seen, 0))
-    for nm, fs, part, thr, seen, tries in ended:
+        ended.append((nm, fs, part, thr, seen, running, 0))
+    for nm, fs, part, thr, seen, running, tries in ended:
         lines = lines_after(thr, seen)
         if not lines:
             # Gone from the process table before its line reached the log.
             # Look again next poll rather than lose the part.
             if tries < PENDING_POLLS and len(_pending) < 50:
-                _pending.append((nm, fs, part, thr, seen, tries + 1))
+                _pending.append((nm, fs, part, thr, seen, running, tries + 1))
             continue
         chunked = part > 0 and fs > part * 1.5
         # A single-part file gets its newest line: an unseen push before it on
@@ -1781,7 +1799,7 @@ def gather(prev):
                 _recent.append({"chunked": False, "name": nm, "thr": thr, "t": tstr_local,
                                  "bytes": fs or nb, "secs": el, "kbit": kb})
                 if el > 0 and (fs or nb) > 0:
-                    _completed_hist.append((fs or nb, el))
+                    _completed_hist.append((fs or nb, el / running))
                 continue
             b = next((r for r in _recent if r["chunked"] and r["name"] == nm and r["done"] < r["total"]), None)
             if b is None:
@@ -1810,6 +1828,11 @@ def gather(prev):
                 b = {"chunked": True, "name": nm, "done": 0, "total": total,
                      "bytes": 0, "first": end - el, "last": end}
                 _recent.append(b)
+            # The log's times are times of day, so past midnight UTC they start
+            # again from nothing. Without the day put back, a file sent across
+            # midnight seemed to have taken all of one.
+            while b["last"] - end > 43200:
+                end += 86400
             b["done"] += 1
             b["bytes"] += nb
             b["t"] = tstr_local
@@ -1818,11 +1841,9 @@ def gather(prev):
             _recent.remove(b)
             _recent.append(b)
             if b["done"] >= b["total"]:      # whole multi-part file now finished
-                span = b["last"] - b["first"]
-                if span < 0:
-                    span += 86400            # parts straddling midnight
-                if span > 0 and b["bytes"] > 0:
-                    _completed_hist.append((b["bytes"], span))
+                spent = _upload_secs.pop(nm, 0.0)
+                if spent > 0 and b["bytes"] > 0:
+                    _completed_hist.append((b["bytes"], spent))
     del _recent[:-10]
     _inflight = cur
     o["recent"] = list(_recent)

@@ -17,7 +17,7 @@ stood up on a development machine.
 
 Run:  python3 tests/test-beta.py
 """
-import calendar, contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import calendar, contextlib, importlib.util, io, itertools, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 import urllib.error
 from importlib.machinery import SourceFileLoader
 
@@ -498,6 +498,112 @@ _poll(None, [_L0, _LA, _LB, _LC], NOON + 30)
 ok(_film_row()["done"] == 3, "a line already counted is not counted again")
 bbdata._inflight = {}
 del bbdata._recent[:]
+for _n, _v in _saved.items():
+    setattr(bbdata, _n, _v)
+
+# The ETA is what is left, divided by the speed of the last ten transfers. A
+# transfer's own length is not what it cost when others ran beside it: with six
+# at a time the ETA came out six times too long. A film sent across midnight UTC
+# was put down as a day's work, and one that waited out a pause was charged for
+# the wait. Uploads are simulated here at 1 MB/s each, so the truth is known.
+_MB = 1048576
+bbdata.MPLOG = os.path.join(FIX, "multipart.log")
+_AFTER_ETA = ("_eta_trend", "milestones", "progress_history", "completion", "first_backup")
+
+
+def _simulate(files, slots, seconds, start=12 * 3600, pause=(0, 0)):
+    """The ETA's lowest and highest value over a run, as multiples of the truth,
+    and the longest time any film on the completed list says it took. A file
+    over 100 MB is sent in parts, as the client does it. `start` is the second
+    of the day in UTC. `pause` is the second it begins and its length."""
+    midnight = calendar.timegm((2026, 9, 9, 0, 0, 0, 0, 0, 0))
+    left = 10 ** 12
+    sizes, xml, lines, running, ratios, longest = {}, {}, [], {}, [], 0
+
+    def pushes():
+        for name, size in files:
+            sizes[name] = size
+            part = _PART if size > 100 * _MB else size
+            for at in range(0, size, part):
+                yield name, min(part, size - at), part
+
+    kept = {n: getattr(bbdata, n) for n in _AFTER_ETA}
+    for n in _AFTER_ETA:
+        setattr(bbdata, n, lambda *a, **k: None)
+    bbdata.scan_procs = lambda: (len(xml), sorted(xml), False, True)
+    bbdata.read = lambda path: xml.get(os.path.basename(path), "")
+    bbdata.tail_log = lambda n=800: "\n".join(lines[-60:]) + "\n"
+    bbdata.client_state = lambda: (None, None)
+    bbdata.activity = lambda: None
+    bbdata.mem_info = lambda t: {}
+    bbdata.memory_by_process = lambda limit=5: []
+    bbdata.backup_totals = lambda *a, **k: {"total": 2 * left, "done": left, "pct": 50.0}
+    os.path.getsize = lambda path: sizes.get(path.rsplit("/", 1)[-1], 0)
+    bbdata._inflight = {}
+    del bbdata._recent[:], bbdata._pending[:]
+    bbdata._completed_hist.clear()
+    queue = pushes()
+    try:
+        for now in range(seconds):
+            for n in range(1, slots + 1):
+                slot = "bzt_%03d_bzt.xml" % n
+                if n in running and now >= running[n][1]:
+                    began, end, size = running.pop(n)
+                    del xml[slot]
+                    lines.append("2026-09-09 %s - Leaving bztrans_thread_push - very successful "
+                                 "first_attempt, which_threadStr=%02d elapsedSec=%d, numBytes=%d "
+                                 "bytes (%d MBytes), kBitsPerSec=8000"
+                                 % (_hms(start + now), n, end - began, size, size // _MB))
+                if n not in running and not pause[0] <= now < sum(pause):
+                    name, size, part = next(queue)
+                    running[n] = (now, now + size // _MB, size)
+                    done_line = "\t".join(["v"] * 8 + ["%d.%d" % (now, n), "0", "0", "0",
+                                                      str(part), "D:\\" + name]) + "\n"
+                    xml[slot] = ('<bzt numBytes_to_send_in_shm="%d" gmt_started="%s" which_thread="%d" '
+                                 'hex_encoded_bz_done_line="%s"/>'
+                                 % (size, time.strftime("%Y%m%d%H%M%S", time.gmtime(midnight + start + now)),
+                                    n, done_line.encode().hex()))
+            if now % 2 == 0:
+                bbdata.time = _PinnedClock(midnight + start + now)
+                got = bbdata.gather(None)
+                if got["backup"]["eta_samples"] == 10:
+                    ratios.append(got["backup"]["eta_seconds"] / (left / (slots * _MB)))
+                longest = max([longest] + [r["last"] - r["first"] for r in got["recent"] if r["chunked"]])
+    finally:
+        bbdata.time = _saved["time"]
+        os.path.getsize = _getsize
+        for n, v in kept.items():
+            setattr(bbdata, n, v)
+    return min(ratios), max(ratios), longest
+
+
+def _whole():
+    return (("img%d.jpg" % i, 40 * _MB) for i in itertools.count())
+
+
+def _films():
+    return (("film%d.mkv" % i, 300 * _MB) for i in itertools.count())
+
+
+def _mixed():
+    return (("film%d.mkv" % i, 300 * _MB) if i % 6 == 0 else
+            ("doc%d.pdf" % i, (10 + 13 * i % 70) * _MB) for i in itertools.count())
+
+
+for _what, _files, _slots, _secs_run, _more in (
+        ("one file at a time", _whole(), 1, 1200, {}),
+        ("six files at a time", _whole(), 6, 600, {}),
+        ("films and documents together, six at a time", _mixed(), 6, 1200, {}),
+        ("films across midnight UTC", _films(), 6, 1500, {"start": 86400 - 700}),
+        ("a film that waits out half an hour's pause", _films(), 6, 3300, {"pause": (620, 1800)})):
+    _low, _high, _longest = _simulate(_files, _slots, _secs_run, **_more)
+    ok(0.9 < _low and _high < 1.1,
+       "ETA, %s: %.2f to %.2f times the truth" % (_what, _low, _high))
+    if "start" in _more:
+        ok(0 < _longest < 120, "and a film sent across midnight shows the time it took (%d s)" % _longest)
+bbdata._inflight = {}
+del bbdata._recent[:]
+bbdata._completed_hist.clear()
 for _n, _v in _saved.items():
     setattr(bbdata, _n, _v)
 

@@ -176,6 +176,13 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   language menu or the Next button. The installer now runs through a small program,
   `installer-redraw.exe`, that has it draw its window again when its controls have moved. It is
   compiled from `build/installer-redraw.c` as each image is built.
+- The Monitor's finish date is no longer too late when several files upload at once. It rests on the
+  speed of the last ten uploads, and their times were added up as if they had run one after
+  another: six small files sent side by side made it six times too long. A large file sent across
+  midnight UTC counted as a whole day's work, and one that waited out a pause was charged for the
+  wait. Each upload now counts for its share of the time spent uploading. For a day or two after
+  this update the Monitor can show the date as days better. That is the correction, not the
+  connection.
 - `bb-doctor` no longer warns that two of the control panel's images are missing when none are. It
   worked their names out from the files on disk, which gave two that the client never asks for and
   left out 11 that it does. It now takes the names from the client's programs, as the container
