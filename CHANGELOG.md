@@ -338,6 +338,10 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Changed
 
+- The README is rewritten for the container as it is today, with new screenshots. Every variable, port
+  and certificate is now listed in `docs/settings.md`, and known problems, the health states and what
+  bb-report collects are in `docs/troubleshooting.md`. Advice that no longer applied is gone, such as
+  mapping drives by hand and setting up SSVNC.
 - Every image moves from `v4.14.0` to `v4.15.4` of the jlesage GUI base. It brings nginx 1.30.9 and
   Ubuntu's security updates, quicker screen updates in the web interface, and fixes for the web
   interface failing when the browser window is resized and for some applications showing a grey
