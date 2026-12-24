@@ -180,6 +180,9 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   worked their names out from the files on disk, which gave two that the client never asks for and
   left out 11 that it does. It now takes the names from the client's programs, as the container
   does at each start, and `--fix` makes the same files.
+- The Tools tab says what `bb-doctor --fix` can change. It promised to repair the reported Windows
+  version, which only a restart does, and the question before a repair left out that it can change
+  Backblaze's identity file on a drive, start the service again or stop a stuck upload.
 - Quiet hours remembers its pause when the container restarts. The monitor kept it in memory
   only, so after a restart inside a window, an image update for example, nothing started the
   backup again when the window ended, and it stayed paused until the client's own deadline, up to
