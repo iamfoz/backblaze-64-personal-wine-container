@@ -415,6 +415,7 @@ wsrun(){ run_env=(BB_WS_LIB="$WSLIB" BB_WS_WINE_NOW="$FX/wine-now" BB_WS_WINE_HI
 echo "WINE_SERVICE_TOKEN=0" > "$FX/ws-applied"
 OUT="$(wsrun)"
 has "$OUT" "this prefix was last updated by wine-11.19, newer than the wine-11.0 running now" "wine: an older Wine than the prefix has seen is a warning"
+has "$OUT" "go back to the image with wine-11.19\\. Do not restore an older copy of /config" "wine: and it does not send anyone to an older copy of /config"
 has "$OUT" "service token is off and client 10.0.3.1075 needs it" "token: off with a client that needs it is a problem"
 has "$OUT" "BACKBLAZE_VERSION=10.0.1.1069" "token: and names the pin that works without it"
 echo wine-11.19 > "$FX/wine-now"; echo "WINE_SERVICE_TOKEN=1" > "$FX/ws-applied"

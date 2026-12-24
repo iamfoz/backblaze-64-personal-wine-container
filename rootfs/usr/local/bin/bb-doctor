@@ -204,7 +204,8 @@ if [ -r "$BB_WS_LIB" ]; then
     if [ -n "$_wnow" ] && [ -n "$_whigh" ] && bb_ws_wine_older "$_wnow" "$_whigh"; then
         WARN "this prefix was last updated by ${_whigh}, newer than the ${_wnow} running now"
         NOTE "Wine does not promise to run a prefix a newer Wine has updated. If the client misbehaves,"
-        NOTE "go back to the image with ${_whigh}, or restore /config from a copy made before the switch."
+        NOTE "go back to the image with ${_whigh}. Do not restore an older copy of /config if a backup has"
+        NOTE "run since it was made, because Backblaze can freeze the backup. The README says what to do."
     elif [ -n "$_wnow" ]; then
         OK "Wine ${_wnow}"
     fi

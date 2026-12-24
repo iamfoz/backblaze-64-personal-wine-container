@@ -195,6 +195,10 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - Password boxes on the Settings tab follow the theme. They were white on the dark ones.
 - The clock in each quiet hours time box can be seen. The browser drew it in black, and every theme
   is dark. The up and down arrows in number boxes no longer sit on a white block either.
+- `bb-doctor` no longer suggests restoring an older copy of `/config` when a newer Wine has updated
+  the folder. If a backup has run since the copy was made, going back to it can make Backblaze
+  freeze the backup. The README and `docs/settings.md` now warn about that, and about running two
+  containers from copies of one folder.
 - Quiet hours remembers its pause when the container restarts. The monitor kept it in memory
   only, so after a restart inside a window, an image update for example, nothing started the
   backup again when the window ended, and it stayed paused until the client's own deadline, up to
