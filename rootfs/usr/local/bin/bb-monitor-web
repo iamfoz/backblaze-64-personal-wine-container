@@ -892,7 +892,7 @@ SETTINGS_HTML = """<!doctype html>
   .ev label{display:flex;gap:8px;align-items:flex-start;margin:0 0 8px;font-size:13px;}
   @media (min-width:720px){ .ep{grid-template-columns:1.2fr .8fr 2fr .8fr 1fr 1.2fr auto;align-items:end;} }
   label{display:block;margin:10px 0 4px;font-size:13px;}
-  input[type=text]{width:100%;max-width:340px;padding:6px 8px;border-radius:4px;
+  input[type=text],input[type=password]{width:100%;max-width:340px;padding:6px 8px;border-radius:4px;
     border:1px solid var(--border);background:var(--bg);color:var(--text);font:inherit;}
   select{padding:6px 8px;border-radius:4px;border:1px solid var(--border);
     background:var(--bg);color:var(--text);font:inherit;}

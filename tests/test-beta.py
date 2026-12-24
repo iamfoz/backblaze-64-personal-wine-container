@@ -170,6 +170,10 @@ for _name in ("KEYS_HTML", "SETTINGS_HTML", "STATUS_HTML", "TOOLS_HTML", "INDEX_
     _twice = sorted(i for i in _sought
                     if len(re.findall(r'(?<![\w-])id="%s"' % re.escape(i), _page)) > 1)
     ok(_sought and not _twice, "%s: an id its script looks up is on one element (%r)" % (_name, _twice))
+    # A box with no style of its own is white with black text on every theme.
+    if 'type="password"' in _page:
+        ok(re.search(r"input\[type=text\],input\[type=password\]\{[^}]*background:var\(--bg\)", _page),
+           "%s: a password box takes the theme's colours, as a text box does" % _name)
 
 payload = {
     "ok": True, "rate_bytes_per_sec": 12345,
