@@ -70,6 +70,86 @@ When a live key exists, the API tab shows a switch. Off, every path answers 404 
 keys are kept. On, they work again at once. Use it to stop the API for a while without
 making every consumer a new key afterwards.
 
+## Ready-made examples
+
+When you create a key on the API tab, the page shows these three beside it with your address
+and the key already filled in. They need the `read` permission. The page makes them itself and
+keeps nothing, so copy what you want before you leave it.
+
+They are written for `https` with the container's own certificate, which is self-signed. Each
+has one setting that accepts it, and you can leave that out if your certificate is trusted.
+For plain `http`, change the scheme and leave the setting out as well. The key then travels
+unencrypted.
+
+A command line:
+
+```
+# -k accepts a self-signed certificate, which this container makes for itself. Leave it out if yours is trusted.
+curl -k -H "Authorization: Bearer bb64_1a2b3c4d_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" "https://<host>:<port>/api/v1/status"
+```
+
+Home Assistant, as five sensors from one request. A sensor with no figure yet shows as
+unavailable:
+
+```yaml
+# For configuration.yaml. If it has a rest: section already, add the list item to that one.
+rest:
+  - resource: "https://<host>:<port>/api/v1/status?fields=state,backup,rate_bytes_per_sec"
+    scan_interval: 60
+    # Accepts the self-signed certificate. Leave it out if yours is trusted.
+    verify_ssl: false
+    headers:
+      Authorization: "Bearer bb64_1a2b3c4d_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    sensor:
+      - name: "Backblaze state"
+        unique_id: backblaze_state
+        value_template: "{{ value_json.state | default('unknown', true) }}"
+      - name: "Backblaze backed up"
+        unique_id: backblaze_percent
+        value_template: "{% set b = value_json.backup | default({}, true) %}{{ b.pct }}"
+        availability: "{% set b = value_json.backup | default({}, true) %}{{ b.pct is number }}"
+        unit_of_measurement: "%"
+        state_class: measurement
+      - name: "Backblaze upload rate"
+        unique_id: backblaze_rate
+        value_template: "{{ value_json.rate_bytes_per_sec }}"
+        availability: "{{ value_json.rate_bytes_per_sec is number }}"
+        unit_of_measurement: "B/s"
+        device_class: data_rate
+        state_class: measurement
+      - name: "Backblaze remaining"
+        unique_id: backblaze_remaining
+        value_template: "{% set b = value_json.backup | default({}, true) %}{{ [b.total_bytes - b.done_bytes, 0] | max if b.total_bytes is number and b.done_bytes is number else none }}"
+        availability: "{% set b = value_json.backup | default({}, true) %}{{ b.total_bytes is number and b.done_bytes is number }}"
+        unit_of_measurement: "B"
+        device_class: data_size
+        state_class: measurement
+      - name: "Backblaze files remaining"
+        unique_id: backblaze_files_remaining
+        value_template: "{% set b = value_json.backup | default({}, true) %}{{ b.remaining_files }}"
+        availability: "{% set b = value_json.backup | default({}, true) %}{{ b.remaining_files is number }}"
+        unit_of_measurement: "files"
+        state_class: measurement
+```
+
+Prometheus:
+
+```yaml
+# For prometheus.yml. If it has scrape_configs: already, add the list item to that one.
+scrape_configs:
+  - job_name: backblaze
+    scheme: https
+    metrics_path: "/api/v1/metrics"
+    authorization:
+      type: Bearer
+      credentials: "bb64_1a2b3c4d_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    tls_config:
+      # Accepts the self-signed certificate. Leave it out if yours is trusted.
+      insecure_skip_verify: true
+    static_configs:
+      - targets: ["<host>:<port>"]
+```
+
 ## Permissions
 
 You grant each permission for one operation. There are no tiers, because no permission

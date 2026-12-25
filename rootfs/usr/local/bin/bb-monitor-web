@@ -774,6 +774,11 @@ KEYS_HTML = """<!doctype html>
     background:var(--bg);}
   .secret code{display:block;word-break:break-all;font-size:13px;margin:8px 0;
     color:var(--good);}
+  /* A long line scrolls inside its own box. Wrapped, a line of YAML would look
+     like two. */
+  .snip textarea{display:block;width:100%;white-space:pre;overflow:auto;resize:vertical;margin:0 0 6px;
+    font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;padding:6px 8px;border-radius:4px;
+    border:1px solid var(--border);background:var(--panel);color:var(--text);}
   .err{color:var(--bad);margin-top:8px;}
   @media (max-width:560px){ table,thead,tbody,tr,th,td{display:block;}
     thead{display:none;} tr{border-bottom:1px solid var(--border);padding:6px 0;}
@@ -815,6 +820,7 @@ port at <code>/api/v1/status</code> and takes a key instead of the web login.</p
     <strong>Copy this now.</strong> You will not see it again.
     <code id="secret"></code>
     <button class="ghost" id="copy">Copy</button>
+    <div id="snippets"></div>
   </div>
 </div>
 
@@ -928,6 +934,92 @@ function load(){
   return fetch('manage/keys', {cache:'no-store'}).then(function(r){ return r.json(); })
     .then(render);
 }
+// Blocks to paste, with this page's address and the new key filled in. They are
+// made here in the browser, so the key is not sent anywhere again, and they go
+// when the key does. docs/api-v1.md shows the same three.
+function snippets(loc, key){
+  var tls = loc.protocol === 'https:';
+  // The API is beside /monitor/, wherever a reverse proxy has put that.
+  var at = /^(.*)\\/monitor\\//.exec(loc.pathname || '');
+  var path = (at ? at[1] : '') + '/api/v1/', url = loc.protocol + '//' + loc.host + path;
+  var pick = function(lines){ return lines.filter(function(l){ return l !== null; }).join('\\n') + '\\n'; };
+  // No quote marks in this comment: some shells read a pasted one as a command.
+  var curl = pick([
+    tls ? '# -k accepts a self-signed certificate, which this container makes for itself. Leave it out if yours is trusted.' : null,
+    'curl ' + (tls ? '-k ' : '') + '-H "Authorization: Bearer ' + key + '" "' + url + 'status"']);
+  // Every number can be missing: before the first reading there is no backup
+  // object at all. A sensor with a unit accepts only numbers, so without one it
+  // is shown as unavailable.
+  var backup = "{% set b = value_json.backup | default({}, true) %}";
+  var sensor = function(id, name, value, has, unit, cls){
+    return ['      - name: "Backblaze ' + name + '"', '        unique_id: backblaze_' + id,
+            '        value_template: "' + value + '"',
+            has ? '        availability: "' + has + '"' : null,
+            unit ? '        unit_of_measurement: "' + unit + '"' : null,
+            cls ? '        device_class: ' + cls : null,
+            unit ? '        state_class: measurement' : null];
+  };
+  var ha = pick([
+    '# For configuration.yaml. If it has a rest: section already, add the list item to that one.',
+    'rest:',
+    '  - resource: "' + url + 'status?fields=state,backup,rate_bytes_per_sec"',
+    '    scan_interval: 60',
+    tls ? '    # Accepts the self-signed certificate. Leave it out if yours is trusted.' : null,
+    tls ? '    verify_ssl: false' : null,
+    '    headers:',
+    '      Authorization: "Bearer ' + key + '"',
+    '    sensor:'].concat(
+    sensor('state', 'state', "{{ value_json.state | default('unknown', true) }}"),
+    sensor('percent', 'backed up', backup + '{{ b.pct }}', backup + '{{ b.pct is number }}', '%'),
+    sensor('rate', 'upload rate', '{{ value_json.rate_bytes_per_sec }}', '{{ value_json.rate_bytes_per_sec is number }}', 'B/s', 'data_rate'),
+    sensor('remaining', 'remaining',
+           backup + '{{ [b.total_bytes - b.done_bytes, 0] | max if b.total_bytes is number and b.done_bytes is number else none }}',
+           backup + '{{ b.total_bytes is number and b.done_bytes is number }}', 'B', 'data_size'),
+    sensor('files_remaining', 'files remaining', backup + '{{ b.remaining_files }}', backup + '{{ b.remaining_files is number }}', 'files')));
+  var prom = pick([
+    '# For prometheus.yml. If it has scrape_configs: already, add the list item to that one.',
+    'scrape_configs:',
+    '  - job_name: backblaze',
+    '    scheme: ' + (tls ? 'https' : 'http'),
+    '    metrics_path: "' + path + 'metrics"',
+    '    authorization:',
+    '      type: Bearer',
+    '      credentials: "' + key + '"',
+    tls ? '    tls_config:' : null,
+    tls ? '      # Accepts the self-signed certificate. Leave it out if yours is trusted.' : null,
+    tls ? '      insecure_skip_verify: true' : null,
+    '    static_configs:',
+    '      - targets: ["' + loc.host + '"]']);
+  return [['curl', 'curl', curl], ['ha', 'Home Assistant sensors', ha], ['prometheus', 'Prometheus scrape job', prom]];
+}
+function showSnippets(rec, key){
+  var box = document.getElementById('snippets');
+  box.innerHTML = '';                 // the last key's, whatever the new one holds
+  // All three read the status, so a key that cannot would get a 401 from each.
+  if((rec.scopes || []).indexOf('read') < 0) return;
+  var list = snippets(location, key);
+  box.innerHTML = '<h3>Ready-made examples</h3><p class="dim">With this address and key filled in. They go when you leave this page.' +
+    (location.protocol === 'https:' ? '' : ' This page is on plain http, so the key travels unencrypted.') + '</p>' +
+    list.map(function(x){
+      return '<div class="snip"><label for="snip-' + esc(x[0]) + '">' + esc(x[1]) + '</label>' +
+        '<textarea id="snip-' + esc(x[0]) + '" readonly spellcheck="false" autocomplete="off" rows="' + Math.min(14, x[2].split('\\n').length) + '"></textarea>' +
+        '<div class="row"><button class="ghost" data-snip="snip-' + esc(x[0]) + '" aria-label="Copy ' + esc(x[1]) + '">Copy</button>' +
+        '<span class="dim" role="status"></span></div></div>';
+    }).join('');
+  list.forEach(function(x){ document.getElementById('snip-' + x[0]).value = x[2]; });
+}
+function copySnippet(btn){
+  var box = document.getElementById(btn.getAttribute('data-snip')), said = btn.nextElementSibling;
+  // Over plain http there is no clipboard, and prompt() joins the lines into
+  // one, which breaks the YAML. So the text is selected for copying by hand.
+  function byHand(){ box.focus(); box.select(); said.textContent = 'Selected. Press Ctrl+C or Cmd+C to copy it.'; }
+  if(navigator.clipboard && navigator.clipboard.writeText){
+    navigator.clipboard.writeText(box.value).then(function(){ said.textContent = 'Copied.'; }, byHand);
+  } else { byHand(); }
+}
+document.getElementById('snippets').addEventListener('click', function(e){
+  if(e.target.getAttribute && e.target.getAttribute('data-snip')) copySnippet(e.target);
+});
 document.getElementById('create').addEventListener('click', function(){
   var label = document.getElementById('label').value.trim();
   var scopes = [].slice.call(document.querySelectorAll('#scopes .perm:checked'))
@@ -940,6 +1032,7 @@ document.getElementById('create').addEventListener('click', function(){
     if(!res.ok){ err.textContent = res.body.error || 'Could not create the key.';
                  err.hidden = false; return; }
     document.getElementById('secret').textContent = res.body.secret;
+    showSnippets(res.body.key, res.body.secret);
     document.getElementById('secretbox').hidden = false;
     document.getElementById('label').value = '';
     document.getElementById('expiry').value = '';

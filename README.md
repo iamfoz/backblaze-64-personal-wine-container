@@ -220,6 +220,8 @@ The key is shown once. Send it as a bearer token:
 curl -H "Authorization: Bearer <key>" http://<host>:5800/api/v1/status
 ```
 
+The API tab also shows ready-made blocks for curl, Home Assistant and Prometheus, with your address and the new key filled in.
+
 A key can do only what you allow. One with `read` alone can't see file names or change the backup. The [API reference](docs/api-v1.md) lists every endpoint, permission and field.
 
 ## Volumes

@@ -17,7 +17,7 @@ stood up on a development machine.
 
 Run:  python3 tests/test-beta.py
 """
-import calendar, contextlib, importlib.util, io, itertools, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+import calendar, contextlib, importlib.util, io, itertools, json, os, re, shutil, subprocess, sys, tempfile, threading, time, types
 import urllib.error
 from importlib.machinery import SourceFileLoader
 
@@ -5099,6 +5099,177 @@ if shutil.which("node"):
     ok(_got.get("dead") == [False, "", False, True], "and a container that does not answer leaves the check to be tried again: %r" % _got.get("dead"))
 else:
     print("SKIP the import preview on the page: no node here")
+
+# ---- the ready-made blocks for a new key ---------------------------------------------
+# The API tab fills them in by itself, so nothing on the server would notice a field
+# that was renamed or a line of YAML out of place. The page's own function runs here.
+def _yaml(text):
+    """The YAML the two blocks are written in, and no more: maps and lists by
+    indentation, quoted and plain values, whole-line comments. Raises ValueError
+    for anything else."""
+    rows = []
+    for line in text.splitlines():
+        if not line.strip() or line.strip().startswith("#"):
+            continue
+        if "\t" in line:
+            raise ValueError("a tab: %r" % line)
+        at = len(line) - len(line.lstrip())
+        line = line.strip()
+        if line.startswith("- "):       # "- a: b" opens a map two columns further in
+            rows.append((at, "-"))
+            at, line = at + 2, line[2:]
+        rows.append((at, line))
+
+    def value(v):
+        if v[:1] in '"[':
+            return json.loads(v)
+        if not re.fullmatch(r"[\w./-]+", v):
+            raise ValueError("a plain value that needs quotes: %r" % v)
+        return {"true": True, "false": False}.get(v, int(v) if v.isdigit() else v)
+
+    def block(i, at):
+        out = [] if rows[i][1] == "-" else {}
+        while i < len(rows) and rows[i][0] == at:
+            if (rows[i][1] == "-") != isinstance(out, list):
+                raise ValueError("a list and a map together at %r" % (rows[i],))
+            if rows[i][1] == "-":
+                item, i = block(i + 1, rows[i + 1][0])
+                out.append(item)
+                continue
+            m = re.fullmatch(r"(\w+):(?: (.+))?", rows[i][1])
+            if not m or m.group(1) in out:
+                raise ValueError("not a new key: %r" % rows[i][1])
+            if m.group(2):
+                out[m.group(1)], i = value(m.group(2)), i + 1
+            elif i + 1 < len(rows) and rows[i + 1][0] > at:
+                out[m.group(1)], i = block(i + 1, rows[i + 1][0])
+            else:
+                raise ValueError("%s holds nothing" % m.group(1))
+        if i < len(rows) and rows[i][0] > at:
+            raise ValueError("indented too far: %r" % rows[i][1])
+        return out, i
+    out, end = block(0, 0)
+    if end != len(rows):
+        raise ValueError("left over: %r" % rows[end][1])
+    return out
+
+
+ok(_yaml('a:\n  - b: "x: y"\n    c: 5\n  - b: no\nd: ["e"]') == {"a": [{"b": "x: y", "c": 5}, {"b": "no"}], "d": ["e"]},
+   "the YAML reader used below reads what it should")
+ok(all(raises(_yaml, t) for t in ("a:\n  b: 1\n   c: 2", "a: b: c", "a: {{ x }}", "a:\nb: 1", "a: 1\na: 2")), "and refuses what it should")
+
+if shutil.which("node"):
+    _js = bbweb.KEYS_HTML
+    _make = re.search(r"^function snippets\(.*?^}\n", _js, re.S | re.M).group(0)
+
+    def _snips(proto, host, path, key):
+        run = subprocess.run(["node", "-e", _make + "console.log(JSON.stringify(snippets(%s, %s)))" % (
+            json.dumps({"protocol": proto, "host": host, "pathname": path}), json.dumps(key))],
+            capture_output=True, text=True, timeout=60)
+        if run.returncode:
+            print(run.stderr[-2000:])
+        return {i: t for i, _, t in json.loads(run.stdout or "[]")}
+
+    _slot = "bb64_1a2b3c4d_" + "x" * 43
+    _tls = _snips("https:", "tower.example:5800", "/monitor/apikeys", _slot)
+    _http = _snips("http:", "[fe80::1]:5800", "/nas/monitor/apikeys", _slot)
+    ok(list(_tls) == ["curl", "ha", "prometheus"], "there are three blocks")
+    # curl: the last line is the command, and a shell reads it as written.
+    import shlex
+    _cmd = shlex.split(_tls["curl"].splitlines()[-1])
+    ok(_cmd == ["curl", "-k", "-H", "Authorization: Bearer " + _slot, "https://tower.example:5800/api/v1/status"],
+       "the curl line: %r" % _cmd)
+    ok("'" not in _tls["curl"] and _http["curl"].count("\n") == 1 and "-k" not in _http["curl"]
+       and "http://[fe80::1]:5800/nas/api/v1/status" in _http["curl"],
+       "over http it has no -k, and a proxy's own path is kept: %r" % _http["curl"])
+
+    for _which, _blocks, _base in (("https", _tls, "https://tower.example:5800/api/v1/"),
+                                   ("http", _http, "http://[fe80::1]:5800/nas/api/v1/")):
+        _rest = _yaml(_blocks["ha"])["rest"][0]
+        _url, _asked = _rest["resource"].split("?fields=")
+        ok(_url == _base + "status" and _rest["headers"] == {"Authorization": "Bearer " + _slot}
+           and _rest.get("verify_ssl") == (False if _which == "https" else None),
+           "Home Assistant over %s asks the right address: %r" % (_which, _rest["resource"]))
+        _job = _yaml(_blocks["prometheus"])["scrape_configs"][0]
+        _host = _base.split("//")[1].split("/")[0]
+        ok(_job["scheme"] == _which and _job["static_configs"] == [{"targets": [_host]}]
+           and _job["scheme"] + "://" + _host + _job["metrics_path"] == _base + "metrics"
+           and _job["authorization"] == {"type": "Bearer", "credentials": _slot}
+           and _job.get("tls_config") == ({"insecure_skip_verify": True} if _which == "https" else None),
+           "and Prometheus: %r" % _job)
+    for _p in ("/api/v1/status", "/api/v1/metrics"):
+        ok(bbweb.Handler._api_route(types.SimpleNamespace(_api_status=1, _api_metrics=1), "GET", _p) == ("read", 1),
+           "%s is there and needs read, as the page takes it to" % _p)
+
+    # Every field a sensor reads is one the status really sends.
+    _sensors, _used, _bad = _rest["sensor"], set(), []
+    for _s in _sensors:
+        _templates = _s["value_template"] + _s.get("availability", "")
+        _paths = [m.split(".") for m in re.findall(r"value_json\.([\w.]+)", _templates)]
+        _paths += [["backup", m] for m in re.findall(r"\bb\.(\w+)", _templates)]
+        for _path in _paths:
+            _used.add(_path[0])
+            _at = _full
+            for _k in _path:
+                _at = _at.get(_k) if isinstance(_at, dict) else None
+            if _at is None:
+                _bad.append(".".join(_path))
+        if "unit_of_measurement" in _s and " is number " not in _s.get("availability", ""):
+            _bad.append("%s has a unit and no check for a missing number" % _s["name"])
+    ok(len(_sensors) == 5 and not _bad, "every field the sensors read is in the payload, and may be missing: %r" % _bad)
+    ok(set(_asked.split(",")) == _used, "and the request asks for those and no others: %r" % sorted(_used))
+    ok(len({_s["unique_id"] for _s in _sensors}) == 5, "each sensor has its own id")
+
+    # The guide shows the same three.
+    with open(os.path.join(HERE, "..", "docs", "api-v1.md"), encoding="utf-8") as fh:
+        _guide = fh.read()
+    for _i, _t in _snips("https:", "<host>:<port>", "/monitor/apikeys", _slot).items():
+        ok("\n" + _t + "```\n" in _guide, "api-v1.md has the %s block as the page writes it" % _i)
+
+    # Showing and copying them. Without read there is nothing they could do, and
+    # one key's blocks must not stay beside the next key.
+    _SNIP_JS = r"""
+var src = require('fs').readFileSync(0, 'utf8'), els = {}, out = {};
+function el(id){ return els[id] || (els[id] = {innerHTML: '', value: '', textContent: '', calls: [], addEventListener: function(){},
+  focus: function(){ this.calls.push('focus'); }, select: function(){ this.calls.push('select'); }}); }
+global.document = {getElementById: el}; global.location = {protocol: 'http:', host: 'h:1', pathname: '/monitor/apikeys'};
+global.prompt = function(){ out.prompted = true; };
+var clip; Object.defineProperty(global, 'navigator', {get: function(){ return {clipboard: clip}; }});
+(0, eval)(src);
+showSnippets({scopes: ['read', 'report']}, 'bb64_KEY');
+out.shown = [el('snippets').innerHTML.indexOf('unencrypted') > 0, el('snip-ha').value.indexOf('bb64_KEY') > 0,
+             el('snippets').innerHTML.indexOf('bb64_KEY')];
+var labels = (el('snippets').innerHTML.match(/<label for="snip-/g) || []).length;
+var boxes = (el('snippets').innerHTML.match(/<textarea [^>]*readonly[^>]*autocomplete="off"/g) || []).length;
+out.labelled = [labels, boxes];
+showSnippets({scopes: ['read:files']}, 'bb64_NEXT'); out.without = el('snippets').innerHTML;
+location.protocol = 'https:'; showSnippets({scopes: ['read']}, 'bb64_K'); out.tls = el('snippets').innerHTML.indexOf('unencrypted');
+function press(){ var said = {textContent: ''}; copySnippet({getAttribute: function(){ return 'snip-ha'; }, nextElementSibling: said});
+  return new Promise(function(done){ setTimeout(function(){ done(said.textContent); }, 5); }); }
+press().then(function(t){ out.none = [t, el('snip-ha').calls.splice(0)];
+  clip = {writeText: function(t){ out.copied = t === el('snip-ha').value; return Promise.resolve(); }}; return press();
+}).then(function(t){ out.clip = [t, el('snip-ha').calls.splice(0)];
+  clip = {writeText: function(){ return Promise.reject(new Error('no')); }}; return press();
+}).then(function(t){ out.refused = [t, el('snip-ha').calls.splice(0)]; console.log(JSON.stringify(out)); });
+"""
+    _esc = re.search(r"^function esc\(.*?\}\); \}\n", _js, re.S | re.M).group(0)
+    _run = subprocess.run(["node", "-e", _SNIP_JS], capture_output=True, text=True, timeout=60,
+                          input=_esc + _js[_js.index("function snippets("):_js.index("document.getElementById('create')")])
+    _got = json.loads(_run.stdout) if _run.returncode == 0 and _run.stdout else {}
+    if not _got:
+        print(_run.stderr[-2000:])
+    ok(_got.get("shown") == [True, True, -1] and _got.get("tls") == -1,
+       "a key with read gets the blocks, and http is said to be unencrypted: %r" % _got.get("shown"))
+    ok(_got.get("labelled") == [3, 3], "each in a labelled box that cannot be typed in: %r" % _got.get("labelled"))
+    ok(_got.get("without") == "", "a key without read gets none, and the last key's are gone")
+    _hand = ["Selected. Press Ctrl+C or Cmd+C to copy it.", ["focus", "select"]]
+    ok(_got.get("none") == _hand and _got.get("refused") == _hand and "prompted" not in _got,
+       "with no clipboard, or one that refuses, the text is selected and nothing says Copied: %r" % _got.get("none"))
+    ok(_got.get("clip") == ["Copied.", []] and _got.get("copied") is True, "with one it is copied whole: %r" % _got.get("clip"))
+    ok(re.search(r"showSnippets\(res\.body\.key, res\.body\.secret\)", _js) and _make.count("fetch(") == _make.count("post(") == 0,
+       "they are made in the browser from the answer that brought the key")
+else:
+    print("SKIP the ready-made blocks: no node here")
 
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))

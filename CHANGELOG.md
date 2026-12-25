@@ -202,6 +202,9 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   each section and writes nothing. Clear the box beside a section to leave it as it is. `bb-settings
   preview` does the same in a terminal. An import with no sections chosen is refused. It used to
   import everything.
+- Creating an API key now shows ready-made blocks for curl, Home Assistant and Prometheus beside it,
+  with your address and the key filled in. They are made in the browser and go when you leave the
+  page. The [API reference](docs/api-v1.md) has the same three.
 
 ### Fixed
 
