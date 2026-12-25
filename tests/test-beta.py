@@ -949,6 +949,99 @@ ok(sch.observe(API_RUNNING, SHORT, IN) == "paused-now" and sch.observe(_paused()
 ok(len(_lines) == 1 and "cannot be saved" in _lines[0], "and is reported once: %s" % _lines)
 os.unlink(bbquiet.STATE)
 
+# ---- unsaved edits on the Settings page -----------------------------------------------
+# Quiet hours and the recovery switch are read again every 30 seconds. The page's
+# own script runs here against elements that only hold what is put in them, and
+# the poll is fired by hand.
+_EDITS_JS = r"""
+var fs = require('fs'), els = {}, polls = [], out = {};
+function el(id){
+  return els[id] || (els[id] = {id: id, innerHTML: '', textContent: '', value: '', checked: false, hidden: false,
+    style: {}, dataset: {}, children: [], on: {}, classList: {contains: function(){ return false; }},
+    addEventListener: function(ev, f){ (this.on[ev] = this.on[ev] || []).push(f); },
+    fire: function(ev, target){ var t = this; (this.on[ev] || []).forEach(function(f){ f({target: target || t}); }); },
+    querySelector: function(){ return null; }, querySelectorAll: function(){ return []; },
+    insertAdjacentHTML: function(where, html){ this.innerHTML += html; },
+    setAttribute: function(){}, getAttribute: function(){ return null; }});
+}
+var stored = {
+  'manage/quiet': {config: {enabled: false, windows: []}, state: {enabled: false, in_window: false}},
+  'manage/watchdog': {enabled: false, source: 'variable', variable: false, running: false}};
+var refuse = false;
+global.document = {getElementById: el, querySelector: function(){ return null; }, querySelectorAll: function(){ return []; },
+  addEventListener: function(){}, createElement: function(){ return el('made'); }, documentElement: el('root'), body: el('body')};
+global.window = global; global.parent = global;
+global.location = {origin: 'http://x', search: ''};
+global.localStorage = {getItem: function(){ return null; }};
+global.fetch = function(url, opt){
+  var post = opt && opt.method === 'POST';
+  if(post && !refuse && url === 'manage/quiet') stored[url].config = JSON.parse(opt.body);
+  if(post && !refuse && url === 'manage/watchdog') stored[url].enabled = JSON.parse(opt.body).enabled === true;
+  var text = JSON.stringify(post && refuse ? {error: 'no'} : stored[url] || {});
+  return Promise.resolve({ok: !(post && refuse), json: function(){ return Promise.resolve(JSON.parse(text)); },
+                          text: function(){ return Promise.resolve(text); }});
+};
+var wait = global.setTimeout;
+global.setTimeout = function(){ return 0; };
+global.setInterval = function(f){ polls.push(f); };
+process.on('unhandledRejection', function(){});       // sections this has no answer for
+function settle(){ return new Promise(function(done){ wait(done, 20); }); }
+function poll(){ polls.forEach(function(f){ f(); }); return settle(); }
+function rows(){ return el('windows').innerHTML.split('class="win"').length - 1; }
+function look(name){ out[name] = [rows(), el('quiet-enabled').checked, el('wd-enabled').checked]; }
+(0, eval)(fs.readFileSync(0, 'utf8'));
+settle().then(function(){
+  el('win-add').fire('click');
+  return poll();
+}).then(function(){
+  look('added');
+  stored['manage/quiet'].state = {enabled: true, in_window: true, window_end: 1800000000, active: true};
+  stored['manage/watchdog'].running = true;
+  el('quiet-enabled').checked = true; el('quiet-enabled').fire('change');
+  el('wd-enabled').checked = true; el('wd-enabled').fire('change');
+  return poll();
+}).then(function(){
+  look('edited');
+  out.state = [el('quiet-state').textContent, el('wd-state').textContent];
+  refuse = true; el('quiet-save').fire('click'); el('wd-save').fire('click');
+  return settle().then(poll);
+}).then(function(){
+  look('refused');
+  refuse = false; el('quiet-save').fire('click'); el('wd-save').fire('click');
+  return settle();
+}).then(function(){
+  stored['manage/quiet'].config = {enabled: false, windows: [{days: [1], start: '01:00', end: '02:00'}, {days: [2], start: '01:00', end: '02:00'}]};
+  stored['manage/watchdog'].enabled = false;
+  return poll();
+}).then(function(){
+  look('elsewhere');
+  el('windows').innerHTML += '<!-- time box open -->';
+  return poll();
+}).then(function(){
+  out.redrawn = el('windows').innerHTML.indexOf('time box open') < 0;
+  el('windows').fire('click', {classList: {contains: function(c){ return c === 'win-remove'; }},
+                               closest: function(){ return {remove: function(){}}; }});
+  return poll();
+}).then(function(){ look('removed'); console.log(JSON.stringify(out)); });
+"""
+if shutil.which("node"):
+    _run = subprocess.run(["node", "-e", _EDITS_JS], capture_output=True, text=True, timeout=60,
+                          input="\n".join(re.findall(r"<script>(.*?)</script>", bbweb.SETTINGS_HTML, re.S)))
+    _got = json.loads(_run.stdout) if _run.returncode == 0 and _run.stdout else {}
+    if not _got:
+        print(_run.stderr[-2000:])
+    ok(_got.get("added") == [1, False, False], "a window added and not saved outlives the poll: %r" % _got.get("added"))
+    ok(_got.get("edited") == [1, True, True], "so do both switches: %r" % _got.get("edited"))
+    ok("Paused by quiet hours" in str(_got.get("state")) and "watchdog running" in str(_got.get("state")),
+       "while the state beside them still follows the container: %r" % _got.get("state"))
+    ok(_got.get("refused") == [1, True, True], "a save that is refused keeps the edits: %r" % _got.get("refused"))
+    ok(_got.get("elsewhere") == [2, False, False],
+       "with nothing unsaved, a change made elsewhere is shown: %r" % _got.get("elsewhere"))
+    ok(_got.get("redrawn") is False, "and an answer that has not changed redraws nothing")
+    ok(_got.get("removed") == [0, False, False], "a window removed and not saved stays removed: %r" % _got.get("removed"))
+else:
+    print("SKIP unsaved edits on the Settings page: no node here")
+
 
 # ---- passes that lose the four-hour lock ---------------------------------------------
 # Client 10.0.3.1075 loses its four-hour lock under Wine on every pass while large
