@@ -26,7 +26,7 @@ TIMEOUT="${SMOKE_TIMEOUT:-420}"
 cleanup() {
     echo "--- container log (tail) ---"
     docker logs "$NAME" 2>&1 | tail -60 || true
-    docker rm -f "$NAME" >/dev/null 2>&1 || true
+    docker rm -f "$NAME" "$NAME-login" >/dev/null 2>&1 || true
     sudo rm -rf "$CONFIG" "$DRIVE" "$RODRIVE" 2>/dev/null || rm -rf "$CONFIG" "$DRIVE" "$RODRIVE" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -159,5 +159,36 @@ fi
 state="$(docker inspect -f '{{.State.Health.Status}}' "$NAME" 2>/dev/null || echo none)"
 [ "$state" != "unhealthy" ] || fail "container reported unhealthy"
 echo "   docker health state: $state"
+
+# With the base image's web login on, a page under /monitor/ opened without a
+# session has to send the browser to the login page and back afterwards. It
+# answered with nginx's bare 401 page while the shell at / redirected. A second
+# container, because the login is fixed at start. nginx is up within seconds
+# and nothing here waits for Wine.
+echo "== checking the monitor sends a signed-out browser to the login =="
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+docker run -d --name "$NAME-login" \
+    -e SECURE_CONNECTION=1 -e WEB_AUTHENTICATION=1 \
+    -e WEB_AUTHENTICATION_USERNAME=smoke -e WEB_AUTHENTICATION_PASSWORD=smoke-test \
+    -e DISABLE_AUTOUPDATE=true \
+    "$IMAGE" >/dev/null
+answer=""
+deadline=$(( SECONDS + 90 ))
+until answer="$(docker exec "$NAME-login" curl --noproxy "*" -ksS -o /dev/null -D - https://127.0.0.1:5800/monitor/status 2>/dev/null)" \
+        && [ -n "$answer" ]; do
+    [ "$SECONDS" -lt "$deadline" ] || fail "the web server did not answer with the login switched on"
+    sleep 2
+done
+answer="$(printf '%s' "$answer" | tr -d '\r')"
+printf '%s\n' "$answer" | grep -q '^HTTP/[0-9.]* 302' \
+    || fail "/monitor/status without a session should redirect to the login, got: $(printf '%s' "$answer" | head -1)"
+printf '%s\n' "$answer" | grep -qi '^location: /login/$' \
+    || fail "/monitor/status without a session did not redirect to /login/"
+printf '%s\n' "$answer" | grep -qi '^set-cookie: login_success_url=/monitor/status;' \
+    || fail "the login would not come back to /monitor/status afterwards"
+# The page's own requests are not pages: they keep the plain 401.
+code="$(docker exec "$NAME-login" curl --noproxy "*" -ksS -o /dev/null -w "%{http_code}" https://127.0.0.1:5800/monitor/api/status)"
+[ "$code" = "401" ] || fail "/monitor/api/status without a session should answer 401, got $code"
+docker rm -f "$NAME-login" >/dev/null 2>&1 || true
 
 echo "SMOKE PASS: $IMAGE"

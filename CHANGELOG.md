@@ -173,6 +173,9 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- With the web login on (`WEB_AUTHENTICATION=1`), opening a page under `/monitor/` without a session
+  now goes to the login page and returns afterwards. It showed a bare "401 Authorization Required"
+  page, so a bookmark to the monitor gave no way to sign in.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start
