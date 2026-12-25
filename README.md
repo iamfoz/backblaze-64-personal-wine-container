@@ -223,7 +223,7 @@ A key can do only what you allow. One with `read` alone can't see file names or 
 | Container path | What it holds |
 |---|---|
 | `/config` | Wine, the Backblaze client, your settings and the record of what has been backed up. Keep it when you update. |
-| `/drive_d` to `/drive_z` | The folders to back up. Each one appears to Backblaze as the drive with that letter, so `/drive_d` is `D:`. |
+| `/drive_d` to `/drive_y` | The folders to back up. Each one appears to Backblaze as the drive with that letter, so `/drive_d` is `D:`. Wine uses `Z:` itself, so `/drive_z` isn't available. |
 
 - Backblaze puts a `.bzvol` folder at the top of each drive and has to be able to write to it. The rest of the drive can be [read-only](#read-only-drives).
 - Never delete `.bzvol`. Backblaze's own note in that folder says that doing so removes the drive's files from your backup.

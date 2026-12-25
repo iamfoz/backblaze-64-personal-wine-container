@@ -4,7 +4,9 @@
 # The property that matters most: a container restarted before the account
 # sign-in was finished runs the installer again, whatever the update settings
 # say, and a signed-in client is only reinstalled for the reasons it was
-# before: a newer version, or a different pinned one.
+# before: a newer version, or a different pinned one. A first install that
+# cannot download the client keeps trying, and an update that cannot starts the
+# client that is there.
 #
 # Run:  bash tests/test-installer.sh
 set -u
@@ -18,18 +20,34 @@ is(){ if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1 (got '$2', wan
 # The stubs record each download, installer run and client launch. The archive
 # holds the two programs the script looks for, and with SIGN_IN set the
 # installer leaves the files a finished sign-in does. sleep ends the shell that
-# calls it: start_app's, and the service watch it leaves in the background.
+# calls it: start_app's, and the service watch it leaves in the background. The
+# main script's own waits are recorded instead, and it is ended after ten.
+# FAIL_FIRST is how many downloads go wrong, and FAIL_WITH how: offline, 404,
+# stalled, or page for the web page Backblaze sends when it has no such version.
 cat > "$FX/run.sh" <<'EOS'
 log_message(){ echo "$*" >> "$log_file"; }
 curl(){
     case "$*" in
-        *--output*)    echo "$2" >> "$FX/fetched"; : > install_backblaze.exe ;;
+        *--output*)
+            echo "$2" >> "$FX/fetched"; echo "$*" >> "$FX/curls"
+            if [ "$(wc -l < "$FX/fetched")" -le "${FAIL_FIRST:-0}" ]; then
+                case "$FAIL_WITH" in
+                    offline) printf 000; return 6 ;;
+                    404)     printf 404; return 22 ;;
+                    stalled) printf 'MZ part' > install_backblaze.exe; printf 200; return 28 ;;
+                    page)    echo '<!DOCTYPE html>' > install_backblaze.exe; printf 200; return 0 ;;
+                esac
+            fi
+            printf 'MZ the installer' > install_backblaze.exe; printf 200; return ;;
+    esac
+    echo "$*" >> "$FX/curls"
+    case "$*" in
         *http_code*)   printf 200 ;;
         *-I*)          echo "content-type: application/xml" ;;
         *)             echo '<update win32_version="10.0.4.1081" />' ;;
     esac
 }
-7z(){ : > "${3#-o}/bzdoinstall.exe"; : > "${3#-o}/bzbui.exe"; }
+7z(){ grep -q '^MZ the installer' "$4" 2>/dev/null || return 2; : > "${3#-o}/bzdoinstall.exe"; : > "${3#-o}/bzbui.exe"; }
 winepath(){ echo 'C:\bzextract'; }
 wine(){
     case "$*" in
@@ -42,7 +60,12 @@ wine(){
         *bzbui.exe*) echo client >> "$FX/calls" ;;
     esac
 }
-sleep(){ [ "$1" = infinity ] && wait; exit 0; }
+sleep(){
+    [ "$1" = infinity ] && { wait; exit 0; }
+    [ "$BASHPID" = "$$" ] || exit 0
+    echo "$1" >> "$FX/waits"
+    [ "$(wc -l < "$FX/waits")" -lt 10 ] || exit 0
+}
 EOS
 # The script's own paths, then everything from its error handler to the end.
 {
@@ -52,7 +75,7 @@ EOS
 grep -q '^fetch_and_install()' "$FX/run.sh" || { echo "FAIL could not find the install code in startapp.sh"; FAILED=$((FAILED+1)); }
 
 start(){   # [VAR=value ...]: one container start on the folder as it stands; prints what ran
-    rm -f "$FX/calls" "$FX/fetched" "$FX/log"; : > "$FX/log"
+    rm -f "$FX/calls" "$FX/fetched" "$FX/log" "$FX/waits" "$FX/curls"; : > "$FX/log"; : > "$FX/waits"; : > "$FX/calls"
     env -i PATH="$PATH" FX="$FX" BZ="$BZ" WINEPREFIX="$FX/wine/" log_file="$FX/log" \
         FORCE_LATEST_UPDATE=true DISABLE_AUTOUPDATE=false BACKBLAZE_VERSION= "$@" bash "$FX/run.sh" >/dev/null 2>&1
     tr '\n' ' ' < "$FX/calls"
@@ -94,6 +117,47 @@ signed_in 10.0.4.1081; rm "$BZ/bzreports/bzserv_version.txt"
 is "an account but no version file: the client only" "$(start)" "client "
 signed_in 10.0.4.1081; rm "$BZ/bzinfo.xml"
 is "a version file but no account: the client only" "$(start)" "client "
+
+# ---- downloads that go wrong -------------------------------------------------------
+waits(){ tr '\n' ' ' < "$FX/waits"; }
+logged(){ grep -c "$1" "$FX/log"; }
+new_folder
+is "first install, no network at first: tried again until it works" "$(start FAIL_FIRST=3 FAIL_WITH=offline)" "installer client "
+is "with a longer wait each time" "$(waits)" "30 60 120 "
+is "and each failure is logged" "$(logged 'Error: INSTALLER: failed to download installer (curl exit code 6, HTTP status 000)')" 3
+is "and so is each wait" "$(logged 'trying again in')" 3
+new_folder
+is "first install, never any network: no client is started" "$(start FAIL_FIRST=99 FAIL_WITH=offline)" ""
+is "and the wait stops growing at five minutes" "$(waits)" "30 60 120 240 300 300 300 300 300 300 "
+new_folder
+is "first install, a download that stalls: tried again" "$(start FAIL_FIRST=1 FAIL_WITH=stalled)" "installer client "
+is "every request gives up on a stall, and none has a limit on the whole download" \
+   "$(grep -vc -- '--connect-timeout .* --speed-limit .* --speed-time' "$FX/curls") $(grep -c -- --max-time "$FX/curls")" "0 0"
+no_version="Backblaze sent no installer for BACKBLAZE_VERSION=99.0.0.0"
+for how in 404 page; do
+    new_folder
+    is "first install, a pinned version that does not exist ($how): no client is started" \
+       "$(start BACKBLAZE_VERSION=99.0.0.0 FAIL_FIRST=99 FAIL_WITH=$how)" ""
+    is "($how) the log names the version at each try" "$(logged "$no_version")" 10
+done
+new_folder
+is "first install, a web page instead of the installer: tried again" "$(start FAIL_FIRST=1 FAIL_WITH=page)" "installer client "
+is "and with nothing pinned no version is blamed" "$(logged 'BACKBLAZE_VERSION') $(logged 'did not return an installer')" "0 1"
+
+# Left by a start that got as far as the sign-in: the program files, no account.
+new_folder; start >/dev/null
+is "an unfinished sign-in and no network: tried again as well" "$(start FAIL_FIRST=2 FAIL_WITH=offline)" "installer client "
+
+for how in offline stalled 404 page; do
+    signed_in 10.0.1.1069
+    is "signed in, the update cannot be downloaded ($how): the client is started" "$(start FAIL_FIRST=99 FAIL_WITH=$how)" "client "
+    is "($how) with one try and no wait" "$(wc -l < "$FX/fetched") $(waits)" "1 "
+done
+is "signed in: the update check gives up on a stall too" "$(grep -vc -- '--connect-timeout .* --speed-limit .* --speed-time' "$FX/curls")" 0
+signed_in 10.0.4.1081
+is "signed in, the pinned version does not exist: the client is started" \
+   "$(start BACKBLAZE_VERSION=99.0.0.0 FAIL_FIRST=99 FAIL_WITH=page)" "client "
+is "and the log names the version" "$(logged "$no_version")" 1
 
 echo "$FAILED failures"
 exit $(( FAILED > 0 ? 1 : 0 ))

@@ -1569,6 +1569,15 @@ ok(bbmounts.load() is None and bbmounts.effective() == ("", "variable"), "with n
 ok(not bbmounts.available() and not bbmounts.state()["available"], "WineHQ's Wine (no manifest) has no datasets-as-folders patch")
 os.environ["MOUNTPOINTS_AS_DIRS"] = "all"
 ok(bbmounts.effective() == ("1", "variable"), "MOUNTPOINTS_AS_DIRS=all is every drive")
+for _v in ("", "all", "on", "On ", "enabled", "yes", "1", "off", "OFF", "disabled", "no", "0", "none", "d", "de", "ed",
+           "E:, d:,e", "a,c,z", "d e", "d;e", "n o", "enable", "every", "never", "d/e", "*", "2", "d,,e", ",",
+           '"d,e"', "'all'", '" off "'):
+    _sh = subprocess.run(["sh", "-c", '. "$1"; bb_mountpoints_value', "_", os.path.join(BETA, "lib", "bb-mountpoints.sh")],
+                         env=dict(os.environ, BB_MOUNTPOINTS_STORE=bbmounts.STORE, MOUNTPOINTS_AS_DIRS=_v),
+                         capture_output=True, text=True).stdout
+    ok(bbmounts.from_variable(_v) == _sh, "MOUNTPOINTS_AS_DIRS=%r is %r on the page and at start-up: %r" % (_v, bbmounts.from_variable(_v), _sh))
+ok([bbmounts.from_variable(_v) for _v in ("on", "off", "every", "d,e")] == ["1", "", "", "de"],
+   "on is every drive, off is none, and a word is not read as drive letters")
 os.environ["MOUNTPOINTS_AS_DIRS"] = "N:, m"
 ok(bbmounts.effective() == ("mn", "variable"), "the variable's letters are normalised")
 _st = bbmounts.state()

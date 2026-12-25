@@ -55,7 +55,7 @@ These work on `latest-patched` and `beta`. Each takes effect when the container 
 
 The README explains [what each patch does](../README.md#patched-wine).
 
-`MOUNTPOINTS_AS_DIRS` takes `all`, or drive letters such as `d,e`. On those drives, file systems mounted inside the drive, such as ZFS datasets, appear as ordinary folders and are backed up. Two things to know first:
+`MOUNTPOINTS_AS_DIRS` takes `all` (or `on`), `off`, or drive letters such as `d,e`. Any other value is left off, and the start-up log says so. On the drives it covers, file systems mounted inside the drive, such as ZFS datasets, appear as ordinary folders and are backed up. Two things to know first:
 
 - A dataset you already back up under its own letter uploads again under its new path. Remove the old letter once the new drive has caught up.
 - If one mapped drive sits inside another, its files are backed up twice.

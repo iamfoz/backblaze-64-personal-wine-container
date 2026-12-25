@@ -164,6 +164,9 @@ grep -q "this Wine has no such patch" "$FX/log" && echo "PASS and logged" || { e
 printf '%s\n' "$ALL_APPLIED" > "$MAN"
 is "datasets on the patched Wine: exported" "$(mrun MOUNTPOINTS_AS_DIRS=all)" "1"
 is "datasets per drive on the patched Wine" "$(mrun MOUNTPOINTS_AS_DIRS=e,d)" "de"
+rm -f "$FX/log"
+is "datasets with a word that means nothing: not exported" "$(mrun MOUNTPOINTS_AS_DIRS=every)" "unset"
+is "and logged" "$(grep -c "MOUNTPOINTS_AS_DIRS=every is not understood" "$FX/log" 2>/dev/null)" 1
 
 echo "$FAILED failures"
 exit $(( FAILED > 0 ? 1 : 0 ))

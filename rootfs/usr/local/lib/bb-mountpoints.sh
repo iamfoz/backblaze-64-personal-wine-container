@@ -15,18 +15,44 @@ _bb_mp_letters() {
     printf '%s' "$1" | tr 'A-Z' 'a-z' | tr -cd 'd-z' | fold -w1 | sort -u | tr -d '\n'
 }
 
+# Whether the Settings tab has made a choice.
+_bb_mp_stored() {
+    [ -f "$BB_MOUNTPOINTS_STORE" ] && grep -q '"drives": *"[^"]*"' "$BB_MOUNTPOINTS_STORE" 2>/dev/null
+}
+
 # The value for WINE_MOUNTPOINTS_AS_DIRS: "1" for every drive, letters for some,
 # empty for none.
 bb_mountpoints_value() {
-    if [ -f "$BB_MOUNTPOINTS_STORE" ] && grep -q '"drives": *"[^"]*"' "$BB_MOUNTPOINTS_STORE" 2>/dev/null; then
+    if _bb_mp_stored; then
         _bb_mp_letters "$(sed -n 's/.*"drives": *"\([^"]*\)".*/\1/p' "$BB_MOUNTPOINTS_STORE" | head -1)"
         return
     fi
-    case "$(printf '%s' "${MOUNTPOINTS_AS_DIRS:-}" | tr 'A-Z' 'a-z' | tr -d ' ')" in
-        all|true|yes|1) printf '1' ;;
-        ""|false|no|0|none) ;;
-        *) _bb_mp_letters "$MOUNTPOINTS_AS_DIRS" ;;
+    _bb_mp_variable || :
+}
+
+# The same from the variable alone. Fails, with no output, when the variable is
+# neither a word it knows nor drive letters. Letters can stand together (de),
+# but only in order and once each, so that a word is not read as drives. Quotes
+# are dropped, because Compose can pass them on as part of the value.
+_bb_mp_variable() {
+    _bb_mp_v="$(printf '%s' "${MOUNTPOINTS_AS_DIRS:-}" | tr 'A-Z' 'a-z' | tr -d "\"'" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    case "$_bb_mp_v" in
+        all|true|yes|1|on|enabled) printf '1'; return 0 ;;
+        ""|false|no|0|none|off|disabled) return 0 ;;
+        *[!abcdefghijklmnopqrstuvwxyz,:\;\ ]*) return 1 ;;
     esac
+    for _bb_mp_t in $(printf '%s' "$_bb_mp_v" | tr ',:;' '   '); do
+        case "$_bb_mp_t" in
+            ?) ;;
+            *) [ "$_bb_mp_t" = "$(_bb_mp_letters "$_bb_mp_t")" ] || return 1 ;;
+        esac
+    done
+    _bb_mp_letters "$_bb_mp_v"
+}
+
+# Whether the variable decides and its value was not understood.
+bb_mountpoints_ignored() {
+    ! _bb_mp_stored && ! _bb_mp_variable >/dev/null
 }
 
 # Whether the drive with this letter (either case) has its mount points shown as
