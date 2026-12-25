@@ -47,7 +47,7 @@ def _mutate():
     _own_like_config(DIR)
     with _tlock:
         try:
-            fd = os.open(LOCK, os.O_CREAT | os.O_RDWR, 0o600)
+            fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         except OSError as exc:
             raise StoreError("Cannot save: %s could not be opened (%s). If it belongs to another "
                              "user, run: docker exec Backblaze64 chown -R --reference=%s %s"
@@ -142,8 +142,10 @@ def _own_like_config(path):
     """
     try:
         st = os.stat(os.path.dirname(DIR) or "/config")
-        if os.stat(path).st_uid != st.st_uid or os.stat(path).st_gid != st.st_gid:
-            os.chown(path, st.st_uid, st.st_gid)
+        # Never through a link: root runs this in a folder another user can write to.
+        now = os.lstat(path)
+        if (now.st_uid, now.st_gid) != (st.st_uid, st.st_gid):
+            os.lchown(path, st.st_uid, st.st_gid)
     except OSError:
         pass    # not privileged enough to change it, so it is already ours
 
