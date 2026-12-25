@@ -3,7 +3,7 @@
   "info": {
     "title": "Backblaze 64 container API",
     "version": "1",
-    "description": "Status, control and diagnostics for the Backblaze Personal Backup client running in this container. Every response carries `schema`, the payload contract version. Authenticate with a bearer key made in the API tab or with `bb-apikey`. Until a key exists, or while the switch in the API tab is off, every path answers 404."
+    "description": "Status, control and diagnostics for the Backblaze Personal Backup client running in this container. Every response carries `schema`, the payload contract version. Authenticate with a bearer key made in the API tab or with `bb-apikey`. Until an active key exists, or while the switch in the API tab is off, every path answers 404."
   },
   "servers": [
     {
@@ -117,14 +117,15 @@
               "type": "string",
               "enum": [
                 "frozen",
-                "filecheck",
+                "lostlock",
+                "scanstop",
                 "stale",
                 "skipped",
+                "filecheck",
                 "licence",
-                "renewal",
-                "lostlock"
+                "renewal"
               ],
-              "description": "What the warning is about. lostlock: every backup pass aborts at the transmit step because the client cannot see its four-hour lock, seen with client 10.0.3.1075 under Wine."
+              "description": "What the warning is about. lostlock: every backup pass aborts at the transmit step because the client cannot see its four-hour lock, seen with client 10.0.3.1075 under Wine. scanstop: the scanner cannot open a directory, so that disk's file list ends there and files after it are not backed up."
             },
             "text": {
               "type": "string"
@@ -179,7 +180,11 @@
           },
           "ok": {
             "type": "boolean",
-            "description": "False while the monitor is still collecting"
+            "description": "False until the first snapshot is taken, and when collection fails. The error field then takes the place of the readings."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why ok is false. Absent otherwise."
           },
           "build": {
             "type": [
@@ -191,6 +196,10 @@
           "time": {
             "type": "integer",
             "description": "Epoch seconds"
+          },
+          "poll_interval_seconds": {
+            "type": "number",
+            "description": "How often the container takes a snapshot"
           },
           "state": {
             "type": [
@@ -216,9 +225,52 @@
               }
             ]
           },
+          "activity": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "What the client is working on, or null when it is doing nothing",
+            "properties": {
+              "phase": {
+                "type": "string",
+                "description": "Uploading, Preparing, Finishing, Producing file lists or Uploading backup records"
+              },
+              "file": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The file being worked on. null for a key without read:files."
+              },
+              "part": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Which part of a multi-part file"
+              },
+              "internal": {
+                "type": "boolean",
+                "description": "True when the client is working on its records and not on one of your files"
+              }
+            }
+          },
           "rate_bytes_per_sec": {
             "type": "integer",
             "description": "Upload rate over the last minute"
+          },
+          "session_bytes": {
+            "type": "integer",
+            "description": "Bytes sent since the monitor started"
+          },
+          "chunks_last_minute": {
+            "type": "integer",
+            "description": "Chunks completed in the last 60 seconds"
+          },
+          "uptime_seconds": {
+            "type": "integer",
+            "description": "How long the monitor has been running"
           },
           "threads": {
             "type": [
@@ -228,7 +280,10 @@
             "description": "Push threads in flight"
           },
           "backup": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
               "done_bytes": {
                 "type": [
@@ -251,6 +306,20 @@
                 ],
                 "description": "Percent complete"
               },
+              "done_files": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Files backed up"
+              },
+              "total_files": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Files selected"
+              },
               "remaining_files": {
                 "type": [
                   "integer",
@@ -260,7 +329,7 @@
               },
               "eta_seconds": {
                 "type": [
-                  "integer",
+                  "number",
                   "null"
                 ],
                 "description": "Estimated seconds to catch up; null while no usable estimate"
@@ -276,10 +345,14 @@
                 "type": "integer",
                 "description": "Completed transfers behind the estimate"
               }
-            }
+            },
+            "description": "Overall progress, or null before the client has reported totals"
           },
           "scan": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
               "dirs_done": {
                 "type": [
@@ -316,13 +389,18 @@
                 ],
                 "description": "Bytes found so far"
               }
-            }
+            },
+            "description": "A file-list scan in progress, or null when none is running"
           },
           "health": {
             "$ref": "#/components/schemas/Health"
           },
           "skipped_files": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Counts of the files the client has given up on, or null when its report lists none. Alert on total.",
             "properties": {
               "total": {
                 "type": "integer",
@@ -334,22 +412,88 @@
                   "null"
                 ],
                 "description": "The client's most common reason constant"
+              },
+              "reasons": {
+                "type": "object",
+                "description": "How many files the client gave up on for each of its reason constants",
+                "additionalProperties": {
+                  "type": "integer"
+                }
               }
             }
           },
           "skipped_list": {
-            "description": "The skipped files themselves. Present only for a key with read:files.",
             "type": [
               "object",
               "null"
-            ]
+            ],
+            "description": "The skipped files themselves. null for a key without read:files, and when no file is named.",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "description": "Files the client's report names"
+              },
+              "shown": {
+                "type": "integer",
+                "description": "How many of them are in files, 500 at most"
+              },
+              "reasons": {
+                "type": "object",
+                "description": "How many files for each reason, counted over all of them",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              },
+              "files": {
+                "type": "array",
+                "description": "Newest first",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "path": {
+                      "type": "string",
+                      "description": "The Windows path"
+                    },
+                    "reason": {
+                      "type": "string",
+                      "description": "The client's reason constant"
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "The file name alone"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "last_backup_days": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Days since a backup pass completed"
           },
           "completion": {
             "type": [
               "object",
               "null"
             ],
-            "description": "Present for a week after the first backup catches up: {done_at, days, total_bytes}"
+            "description": "Present for a week after the first backup catches up",
+            "properties": {
+              "done_at": {
+                "type": "integer",
+                "description": "Epoch seconds"
+              },
+              "days": {
+                "type": "integer",
+                "description": "How long the first backup took"
+              },
+              "total_bytes": {
+                "type": "integer",
+                "description": "The size of the set"
+              }
+            }
           },
           "milestones": {
             "oneOf": [
@@ -389,7 +533,10 @@
             "description": "One sample a day of percent complete, oldest first"
           },
           "memory": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
               "used_bytes": {
                 "type": [
@@ -411,11 +558,19 @@
                   "null"
                 ],
                 "description": ""
+              },
+              "cache_bytes": {
+                "type": "integer",
+                "description": "Page cache charged to the container on top of used_bytes. Absent when the kernel does not report it."
               }
-            }
+            },
+            "description": "Container memory, or null where the platform does not report it"
           },
           "swap": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
               "used_bytes": {
                 "type": [
@@ -438,14 +593,47 @@
                 ],
                 "description": ""
               }
-            }
+            },
+            "description": "Host swap, or null when the host has none"
           },
           "memory_by_process": {
             "type": [
               "array",
               "null"
             ],
-            "description": "[{name, rss_bytes}] largest first"
+            "description": "The programs using the most memory, largest first",
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "rss_bytes": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "recovery": {
+            "type": "array",
+            "description": "What the container did for itself in the last 24 hours, oldest first. Empty when it did nothing.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "integer",
+                  "description": "Epoch seconds"
+                },
+                "source": {
+                  "type": "string",
+                  "description": "watchdog, service or doctor"
+                },
+                "text": {
+                  "type": "string",
+                  "description": "What was done"
+                }
+              }
+            }
           },
           "latency": {
             "type": "object",
@@ -473,8 +661,18 @@
               }
             }
           },
+          "upload_pod": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The storage host in use"
+          },
           "uploads_today": {
-            "type": "object",
+            "type": [
+              "object",
+              "null"
+            ],
             "properties": {
               "success": {
                 "type": [
@@ -498,29 +696,91 @@
                 "description": "Same as retried_attempts, kept for the contract"
               },
               "reasons": {
-                "type": "object"
+                "type": "object",
+                "description": "retried_attempts by cause",
+                "properties": {
+                  "vault_busy": {
+                    "type": "integer"
+                  },
+                  "vault_full": {
+                    "type": "integer"
+                  },
+                  "unknown": {
+                    "type": "integer"
+                  }
+                }
               }
-            }
+            },
+            "description": "The client's most recent recorded day, or null before it has recorded one"
           },
           "upload_history": {
             "type": [
               "array",
               "null"
             ],
-            "description": "[{day, success, retried}] for the last seven recorded days"
+            "description": "The last seven recorded days, oldest first",
+            "items": {
+              "type": "object",
+              "properties": {
+                "day": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "YYYYMMDD, or null when the client's row carries no date"
+                },
+                "success": {
+                  "type": "integer"
+                },
+                "retried": {
+                  "type": "integer",
+                  "description": "Attempts turned away and retried"
+                }
+              }
+            }
           },
           "first_backup": {
             "type": [
               "object",
               "null"
             ],
-            "description": "{days, pct} while a first upload is still working through the set"
+            "description": "Present while a first upload is still working through the set",
+            "properties": {
+              "days": {
+                "type": "number",
+                "description": "How long it has been running"
+              },
+              "pct": {
+                "type": "number"
+              }
+            }
           },
           "composition": {
             "type": [
               "object",
               "null"
-            ]
+            ],
+            "description": "What the backup is made of, or null before a scan has finished",
+            "properties": {
+              "files": {
+                "type": "integer",
+                "description": "Files selected"
+              },
+              "bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Their total size"
+              },
+              "categories": {
+                "type": "object",
+                "description": "Counts by kind: photos, documents, music, video and other. A kind with no files is absent.",
+                "additionalProperties": {
+                  "type": "integer"
+                }
+              }
+            }
           },
           "backing_up_since": {
             "type": [
@@ -534,7 +794,21 @@
               "object",
               "null"
             ],
-            "description": "{direction: better|worse|steady, delta_seconds}"
+            "description": "Whether the estimate moved since yesterday",
+            "properties": {
+              "direction": {
+                "type": "string",
+                "enum": [
+                  "improving",
+                  "worsening",
+                  "steady"
+                ]
+              },
+              "delta_seconds": {
+                "type": "number",
+                "description": "Change since the previous recorded day. Negative is better."
+              }
+            }
           },
           "compress_saved_bytes": {
             "type": [
@@ -545,10 +819,23 @@
           },
           "client_measured_kbit": {
             "type": [
-              "number",
+              "object",
               "null"
             ],
-            "description": "Throughput as measured by Backblaze"
+            "description": "Throughput as measured by Backblaze's client, kbit/s",
+            "properties": {
+              "large_kbit": {
+                "type": "integer",
+                "description": "For files over a megabyte"
+              },
+              "small_kbit": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "For smaller files"
+              }
+            }
           },
           "per_volume": {
             "oneOf": [
@@ -584,10 +871,20 @@
                       "type": "number"
                     },
                     "total_files": {
-                      "type": "integer"
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
                     },
                     "remaining_files": {
-                      "type": "integer"
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "detached": {
+                      "type": "boolean",
+                      "description": "True for an older volume whose letter another one has since taken"
                     }
                   }
                 }
@@ -596,14 +893,143 @@
                 "type": "null"
               }
             ],
-            "description": "One entry per mapped drive, largest first. Without read:files, guid is dropped from every row and path is reduced as described above."
+            "description": "One entry per mapped drive, in letter order. Without read:files, guid is dropped from every row and path is reduced as described above."
           },
           "files": {
             "type": [
               "object",
               "null"
             ],
-            "description": "in_flight, recent and chunk_map. Present only for a key with read:files."
+            "description": "The files being uploaded. null for a key without read:files.",
+            "properties": {
+              "in_flight": {
+                "type": "array",
+                "description": "The files uploading now",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "pct": {
+                      "type": "number",
+                      "description": "Estimated progress of this transfer"
+                    },
+                    "size_bytes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Whole file"
+                    },
+                    "part_bytes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Size of one part"
+                    },
+                    "parts": {
+                      "type": "object",
+                      "description": "Present for a multi-part file",
+                      "properties": {
+                        "done": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "recent": {
+                "type": "array",
+                "description": "Recent completions, oldest first",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "time": {
+                      "type": "string",
+                      "description": "Local time of completion, HH:MM:SS"
+                    },
+                    "chunked": {
+                      "type": "boolean",
+                      "description": "Whether it was multi-part"
+                    },
+                    "parts": {
+                      "type": "object",
+                      "description": "Present for a multi-part file",
+                      "properties": {
+                        "done": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        }
+                      }
+                    },
+                    "bytes": {
+                      "type": "integer",
+                      "description": "Absent when measured is false"
+                    },
+                    "seconds": {
+                      "type": "integer",
+                      "description": "Absent when measured is false"
+                    },
+                    "kbit_per_sec": {
+                      "type": "integer",
+                      "description": "Present for a measured single-part file"
+                    },
+                    "thread": {
+                      "type": "integer",
+                      "description": "Present for a measured single-part file"
+                    },
+                    "measured": {
+                      "type": "boolean",
+                      "description": "False for a file too small to observe during the transfer. Absent for a multi-part file."
+                    },
+                    "dedup": {
+                      "type": "boolean",
+                      "description": "Present when measured is false. True when the datacentre already held the file and nothing was sent."
+                    }
+                  }
+                }
+              },
+              "chunk_map": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "description": "The large file being split, or null when there is none",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "total": {
+                    "type": "integer"
+                  },
+                  "sent": {
+                    "type": "array",
+                    "description": "Chunk indices seen to complete",
+                    "items": {
+                      "type": "integer"
+                    }
+                  },
+                  "in_flight": {
+                    "type": "array",
+                    "description": "Chunk indices being carried now",
+                    "items": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
           },
           "client": {
             "oneOf": [
@@ -774,15 +1200,15 @@
             ]
           },
           "started": {
-            "type": "integer",
-            "description": ""
+            "type": "number",
+            "description": "Epoch seconds"
           },
           "finished": {
             "type": [
-              "integer",
+              "number",
               "null"
             ],
-            "description": ""
+            "description": "Epoch seconds, or null while running"
           },
           "exit_code": {
             "type": [
@@ -827,6 +1253,10 @@
           "elapsed": {
             "type": "integer",
             "description": "Seconds"
+          },
+          "joined_existing": {
+            "type": "boolean",
+            "description": "On the reply to a start only. True when the request joined a run already going"
           }
         }
       },
@@ -917,7 +1347,7 @@
           },
           "started": {
             "type": "integer",
-            "description": ""
+            "description": "Epoch seconds"
           },
           "error": {
             "type": [
@@ -964,9 +1394,70 @@
         "type": "object",
         "description": "What the Backblaze client reports about itself through bzcli. The account email, login and host guid are never read. The container queries five subtrees by path and /backup/account is not one of them.",
         "properties": {
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The client's version"
+          },
           "licence": {
             "type": "object",
-            "description": "status and type as Backblaze report them, plus label (the status in words), expires_at (epoch seconds), expires_on (a date in words) and days_left when the status carries a date, and renewal_failure and renewal_failed."
+            "properties": {
+              "status": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "As Backblaze reports it"
+              },
+              "type": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "As Backblaze reports it"
+              },
+              "label": {
+                "type": "string",
+                "description": "The status in words"
+              },
+              "expires_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Epoch seconds, when the status carries a date"
+              },
+              "expires_on": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The same date in words"
+              },
+              "days_left": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Negative once it has passed"
+              },
+              "renewal_failed": {
+                "type": "boolean",
+                "description": "Whether the last renewal failed"
+              },
+              "renewal_failure": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "What the client called the failure"
+              },
+              "renewal_failed_at": {
+                "description": "When it failed, as the client writes it, or null"
+              }
+            }
           },
           "encrypted": {
             "type": [
@@ -1012,21 +1503,40 @@
               "object",
               "null"
             ],
-            "description": "Current value of each setting the container can change"
+            "description": "Current value of each setting the container can change",
+            "additionalProperties": true
           },
           "schedule": {
             "type": [
               "object",
               "null"
             ],
-            "description": "The client's backup schedule. Read only."
+            "description": "The client's backup schedule. Read only.",
+            "additionalProperties": true
           },
           "drive_selection": {
             "type": [
               "object",
               "null"
             ],
-            "description": "Per drive, whichfiles, backed_up and system. A drive reading none backs up nothing while still appearing ticked in the client's settings window. system is true for the container's drives: C: is the Wine prefix, and whichever letter the prefix maps to / is Wine's view of the container root. Withheld from a key without read:files."
+            "description": "Per drive, whichfiles, backed_up and system. A drive reading none backs up nothing while still appearing ticked in the client's settings window. system is true for the container's drives: C: is the Wine prefix, and whichever letter the prefix maps to / is Wine's view of the container root. Withheld from a key without read:files.",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "whichfiles": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "backed_up": {
+                  "type": "boolean"
+                },
+                "system": {
+                  "type": "boolean"
+                }
+              }
+            }
           },
           "selection_notices": {
             "type": [
@@ -1045,6 +1555,14 @@
                 },
                 "dismissed": {
                   "type": "boolean"
+                },
+                "hidden": {
+                  "type": "boolean",
+                  "description": "True when this kind of warning is switched off on the Settings tab"
+                },
+                "critical": {
+                  "type": "boolean",
+                  "description": "Always false"
                 }
               }
             },
@@ -1067,13 +1585,120 @@
             ]
           },
           "ok": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether every part of the reading succeeded"
           },
           "error": {
             "type": [
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "ClientSetting": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "does": {
+            "type": "string",
+            "description": "The client's description"
+          },
+          "unit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "value": {
+            "description": "The current value, or null when no reading is in hand"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "bool",
+              "int",
+              "text"
+            ]
+          }
+        }
+      },
+      "ControlResult": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "integer"
+          },
+          "action": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "detail": {
+            "type": "string",
+            "description": "What the client said"
+          }
+        }
+      },
+      "ClientChange": {
+        "type": "object",
+        "properties": {
+          "schema": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "value": {
+            "description": "The value now in force. On success only."
+          },
+          "detail": {
+            "type": "string",
+            "description": "What the client said. On success only."
+          },
+          "error": {
+            "type": "string",
+            "description": "Why the client refused. On failure only."
+          }
+        }
+      }
+    },
+    "responses": {
+      "Unauthorised": {
+        "description": "No key, a wrong, revoked or expired one, or one without the permission this needs. No body.",
+        "headers": {
+          "WWW-Authenticate": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Off": {
+        "description": "No active key exists, or the switch on the API tab is off. No body."
+      },
+      "TooLarge": {
+        "description": "The request body is over 1,000,000 bytes",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
           }
         }
       }
@@ -1091,7 +1716,7 @@
             "schema": {
               "type": "string"
             },
-            "description": "Comma-separated top-level field names to keep"
+            "description": "Comma-separated top-level field names to keep. The comma may be percent-encoded and the parameter repeated."
           }
         ],
         "responses": {
@@ -1106,24 +1731,10 @@
             }
           },
           "401": {
-            "description": "Bad or missing key, or the key lacks read",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorised"
           },
           "404": {
-            "description": "No key exists or the API switch is off",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Off"
           }
         }
       }
@@ -1144,14 +1755,10 @@
             }
           },
           "401": {
-            "description": "Unauthorised",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "$ref": "#/components/responses/Off"
           }
         }
       }
@@ -1172,14 +1779,10 @@
             }
           },
           "401": {
-            "description": "Unauthorised",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "$ref": "#/components/responses/Off"
           }
         }
       }
@@ -1200,14 +1803,10 @@
             }
           },
           "401": {
-            "description": "Unauthorised",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Error"
-                }
-              }
-            }
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "$ref": "#/components/responses/Off"
           }
         }
       }
@@ -1231,9 +1830,6 @@
                     "id": {
                       "type": "string"
                     },
-                    "label": {
-                      "type": "string"
-                    },
                     "permissions": {
                       "type": "array",
                       "items": {
@@ -1244,6 +1840,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "$ref": "#/components/responses/Off"
           }
         }
       }
@@ -1268,7 +1870,7 @@
                       "type": "boolean",
                       "description": "bzcli present"
                     },
-                    "operations": {
+                    "actions": {
                       "type": "array",
                       "items": {
                         "type": "object",
@@ -1286,6 +1888,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "$ref": "#/components/responses/Off"
           }
         }
       }
@@ -1314,32 +1922,30 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "properties": {
-                    "schema": {
-                      "type": "integer",
-                      "description": ""
-                    },
-                    "ok": {
-                      "type": "boolean"
-                    },
-                    "action": {
-                      "type": "string"
-                    },
-                    "detail": {
-                      "type": "string"
-                    }
-                  }
+                  "$ref": "#/components/schemas/ControlResult"
                 }
               }
             }
           },
           "401": {
-            "description": "Unauthorised",
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "description": "No such action. No body when no active key exists or the API is switched off.",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "The client reported a failure. ok is false and detail says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlResult"
                 }
               }
             }
@@ -1373,7 +1979,13 @@
             }
           },
           "401": {
-            "description": "Unauthorised",
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "$ref": "#/components/responses/Off"
+          },
+          "503": {
+            "description": "bb-report not present",
             "content": {
               "application/json": {
                 "schema": {
@@ -1410,8 +2022,11 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorised"
+          },
           "404": {
-            "description": "No such job",
+            "description": "No such job. No body when no active key exists or the API is switched off.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1451,7 +2066,7 @@
             }
           },
           "404": {
-            "description": "Unknown, expired or already used",
+            "description": "Unknown, expired or already used. No body when no active key exists or the API is switched off.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1496,6 +2111,12 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "$ref": "#/components/responses/Off"
           }
         }
       }
@@ -1503,7 +2124,7 @@
     "/tools/{name}": {
       "post": {
         "summary": "Run a tool",
-        "description": "Requires diagnose. An option marked mutates (bb-doctor --fix) also requires diagnose:repair. One run per tool at a time. A second request joins it. The job carries the tool's output line by line.",
+        "description": "Requires diagnose or diagnose:repair. An option marked mutates (bb-doctor --fix) requires diagnose:repair. One run per tool at a time. A second request joins it. The job carries the tool's output line by line.",
         "parameters": [
           {
             "name": "name",
@@ -1549,7 +2170,7 @@
             }
           },
           "400": {
-            "description": "Unknown option",
+            "description": "Unknown option, or a malformed body",
             "content": {
               "application/json": {
                 "schema": {
@@ -1557,6 +2178,9 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorised"
           },
           "403": {
             "description": "diagnose:repair required",
@@ -1567,6 +2191,19 @@
                 }
               }
             }
+          },
+          "404": {
+            "description": "No such tool. No body when no active key exists or the API is switched off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
           },
           "503": {
             "description": "Tool not present",
@@ -1606,8 +2243,11 @@
               }
             }
           },
+          "401": {
+            "$ref": "#/components/responses/Unauthorised"
+          },
           "404": {
-            "description": "No such job",
+            "description": "No such job. No body when no active key exists or the API is switched off.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1633,6 +2273,19 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "description": "No document in this image. No body when no active key exists or the API is switched off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }
@@ -1647,16 +2300,57 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ClientReading"
+                  "type": "object",
+                  "properties": {
+                    "schema": {
+                      "type": "integer"
+                    },
+                    "ok": {
+                      "type": "boolean",
+                      "description": "Always true. client.ok says whether the reading succeeded."
+                    },
+                    "client": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/ClientReading"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "null before the first reading"
+                    },
+                    "settings": {
+                      "type": "array",
+                      "description": "The settings that can be changed",
+                      "items": {
+                        "$ref": "#/components/schemas/ClientSetting"
+                      }
+                    },
+                    "writable": {
+                      "type": "boolean",
+                      "description": "Whether this key holds configure"
+                    }
+                  }
                 }
               }
             }
           },
           "401": {
-            "description": "Unauthorised"
+            "$ref": "#/components/responses/Unauthorised"
           },
           "404": {
-            "description": "No key exists or the API switch is off"
+            "$ref": "#/components/responses/Off"
+          },
+          "503": {
+            "description": "bzcli not present",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       },
@@ -1684,16 +2378,53 @@
         },
         "responses": {
           "200": {
-            "description": "Applied"
+            "description": "Applied",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientChange"
+                }
+              }
+            }
           },
           "400": {
-            "description": "Not a settable key, or the value is out of range"
+            "description": "Not a settable key, a value out of range, or a malformed body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           },
           "401": {
-            "description": "Unauthorised"
+            "$ref": "#/components/responses/Unauthorised"
+          },
+          "404": {
+            "$ref": "#/components/responses/Off"
+          },
+          "413": {
+            "$ref": "#/components/responses/TooLarge"
+          },
+          "502": {
+            "description": "The client refused the change. ok is false and error says why.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClientChange"
+                }
+              }
+            }
           },
           "503": {
-            "description": "bzcli not present"
+            "description": "bzcli not present",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
           }
         }
       }

@@ -269,6 +269,16 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   upload no longer reads `~0 Mbit/s`, a scan takes its warning colour, quiet hours that are switched
   off say so, and the status summary names the build while the monitor is starting. A request to the
   API that carried a body it did not need no longer spoils the next one on the same connection.
+- The HTTP API's `?fields=` works when the comma is percent-encoded, as most HTTP libraries send it;
+  the reply used to hold only `schema` and `ok`. `/api/v1/metrics` has a `bb64_health_warning` gauge
+  for a scan stopped at a directory, which no alert could see before, and names each metric once, as
+  strict Prometheus parsers require. A web page on an allowed origin can read a refused key, or an
+  API that is switched off, where the browser used to report only a network error.
+- The API guide and `openapi.json` describe what the server sends: `skipped_files` is an object and
+  not a number, several fields and error codes were missing, and some types were wrong. `bb-apikey`
+  says when the API is switched off, as a new key does not work until it is on again.
+  `WATCHDOG_INTERVAL=0` now means the default of 300 seconds; it made the watchdog check without a
+  pause.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

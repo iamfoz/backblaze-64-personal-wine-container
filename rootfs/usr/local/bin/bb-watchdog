@@ -92,7 +92,7 @@ int_or() {
     esac
 }
 INTERVAL="$(int_or "$INTERVAL" 300)"
-[ "$INTERVAL" = 0 ] && INTERVAL=300
+[ "$INTERVAL" -eq 0 ] && INTERVAL=300      # sleep 0 would run bb-health without a pause
 COOLDOWN_MIN="$(int_or "$COOLDOWN_MIN" 30)"
 STALL_MIN="$(int_or "$STALL_MIN" 20)"
 FD_RESTART_PCT="$(int_or "$FD_RESTART_PCT" 85)"

@@ -104,7 +104,7 @@ A password in `VNC_PASSWORD` is visible to anyone who can run `docker inspect`. 
 
 ## Recovery thresholds
 
-These tune the health check and the watchdog. All take whole numbers, and anything else falls back to the default.
+These tune the health check and the watchdog. All take whole numbers, and anything else falls back to the default. So does `0` for `WATCHDOG_INTERVAL`.
 
 | Variable | Default | What it does |
 |---|---|---|
@@ -112,13 +112,14 @@ These tune the health check and the watchdog. All take whole numbers, and anythi
 | `LOCK_AGE_MIN` | `245` | Minutes after which a lock file counts as stale even if no new failures are being logged. |
 | `LOCK_FAILS` | `5` | Recent lock failures in the log before the state counts as `WEDGE`. |
 | `LOCK_GRACE_MIN` | `2` | Minutes a backup process must have been running before it's assumed to own the lock. |
+| `SERVICE_GRACE_MIN` | `3` | Minutes Backblaze has after it starts to bring its service up, before a missing service counts as `DOWN`. |
 | `WATCHDOG_INTERVAL` | `300` | Seconds between the watchdog's checks. `0` counts as unset. |
-| `FD_RESTART_PCT` | `85` | Restart Backblaze's service when Wine's open files reach this percentage of the limit. |
+| `FD_RESTART_PCT` | `85` | Restart Backblaze's service when Wine's open files reach this percentage of the limit. Anything below 10 counts as 10. |
 | `COOLDOWN_MIN` | `30` | Minutes to wait after a repair before trying another. It's raised if you set it at or below `STALL_MIN`. |
 
 ## Moving settings to another container
 
-**Settings > Backup and restore** exports the container's own settings to one JSON file: API keys, notifications, quiet hours, warning choices, exclusion rules and the client's settings. With a passphrase, the keys and notification addresses go into the file encrypted. Without one they're left out.
+**Settings > Backup and restore** exports the container's own settings to one JSON file: API keys, notifications, quiet hours, warning choices, the automatic recovery switch, the `bb-doctor` options, the drives in `MOUNTPOINTS_AS_DIRS`, the Wine switches, exclusion rules and the client's settings. Importing the file applies them all, so it can turn automatic recovery on. `bb-settings import --only` takes a list of the sections to apply. With a passphrase, the keys and notification addresses go into the file encrypted. Without one they're left out.
 
 `bb-settings` does the same from a terminal:
 
