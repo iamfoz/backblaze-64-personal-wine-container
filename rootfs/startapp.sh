@@ -10,7 +10,10 @@ log_file="${STARTUP_LOGFILE:-${WINEPREFIX}dosdevices/c:/backblaze-wine-startapp.
 # web pages tell a closed installer from one still being downloaded. /tmp outlives
 # a restart of the container, so an old one is removed first.
 client_launched="/tmp/.bb-client-launched"
-rm -f "$client_launched"
+# Left by the web page to ask for the installer again (bbinstaller.py). It holds
+# nothing: only that it is there counts.
+installer_request="/tmp/.bb-installer-request"
+rm -f "$client_launched" "$installer_request"
 
 export WINEARCH="win64"
 export WINEDLLOVERRIDES="mscoree=" # Disable Mono installation
@@ -318,6 +321,13 @@ fetch_and_install() {
         return 1
     fi
 
+    # A run asked for from the web page is only for a client nobody has signed in
+    # to, and the download took a while.
+    if [ -n "${app_started:-}" ] && ! install_unfinished; then
+        log_message "INSTALLER: the client has been signed in since, so it is left as it is"
+        return 1
+    fi
+
     # Place the program files into the install directory. bzdoinstall.exe does
     # NOT copy them itself - in the normal flow the MSI does this first - so we
     # perform that step, otherwise service registration fails with "not on disk".
@@ -335,6 +345,8 @@ fetch_and_install() {
     wine /usr/local/lib/installer-redraw.exe bzdoinstall.exe -doinstall "$(winepath -w "$src_dir")"
     install_exit=$?
     log_message "INSTALLER: bzdoinstall.exe exited with code $install_exit"
+    # A request made while this was still downloading has had its answer.
+    rm -f "$installer_request"
     if [ ! -f "$bb_dir/bzbui.exe" ]; then
         install_failed "INSTALLER: bzbui.exe missing after install (bzdoinstall exit code: $install_exit)"
         return 1
@@ -439,10 +451,13 @@ ensure_bzserv() {
 
 # Before the first sign-in there is no service to start, so the watch waits for
 # one. Trying anyway put a failure in the logs every five minutes for ever.
+# The account can be on the disk while the installer still works. One that the web
+# page asked for runs beside this watch, so its end is waited for as well: the
+# installer sets the service up, and starting it here would get in its way.
 watch_bzserv() {
     if install_unfinished; then
         log_message "SERVICE: the client is not signed in yet - bzserv is started once it is"
-        while install_unfinished; do sleep 60; done
+        while install_unfinished || [ -n "$(program_pids bzdoinstall.exe)" ]; do sleep 60; done
     fi
     ensure_bzserv
     while true; do
@@ -459,14 +474,133 @@ watch_bzserv() {
     done
 }
 
-start_app() {
+# The processes that run the program $1, by the first word of their command line,
+# which Wine writes as a Unix path or a Windows one. Others only name it among
+# their arguments: installer-redraw.exe, and the find and grep in here.
+# Always run as $(program_pids x), so only that is left out of the trace.
+program_pids() {
+    { set +x; } 2>/dev/null
+    for _c in /proc/[0-9]*/cmdline; do
+        _p=""
+        { IFS= read -r -d '' _p < "$_c"; } 2>/dev/null
+        _p="${_p##*/}"
+        [ "${_p##*\\}" = "$1" ] || continue
+        _c="${_c%/cmdline}"
+        echo "${_c##*/}"
+    done
+}
+
+# Stops bzbui.exe and nothing else. The service, bzserv, and wineserver stay up.
+# Returns 1 if it is still there after fifteen seconds.
+stop_client() {
+    for _try in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+        _pids="$(program_pids bzbui.exe)"
+        [ -n "$_pids" ] || return 0
+        case "$_try" in
+            1)  kill $_pids 2>/dev/null ;;
+            11) kill -9 $_pids 2>/dev/null ;;
+        esac
+        sleep 1
+    done
+    [ -z "$(program_pids bzbui.exe)" ]
+}
+
+launch_client() {
     create_skin_aliases
     log_message "STARTAPP: Starting Backblaze version $(cat "$local_version_file")"
     wine "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" -noquiet &
     # set -C makes a new file and never writes through a link.
     ( set -C; : > "$client_launched" ) 2>/dev/null
+}
+
+# The first call starts the client, the service watch and the loop that waits for
+# requests, and never returns, because the container stops when this script ends.
+# The loop runs in the background for the same reason: bash ends a script that
+# cannot start a process, and that must not stop the container and its backup.
+# handle_error calls this too, also from an install that the loop runs later. All
+# of it is there by then, so that call does nothing and the loop carries on.
+start_app() {
+    [ -z "${app_started:-}" ] || return 0
+    app_started=1
+    launch_client
     watch_bzserv &
+    serve_requests &
     sleep infinity
+}
+
+# Takes the page's request, if there is one. Only a plain file of this user's
+# counts, and a link is removed without a look at what it points to. One that
+# cannot be removed is not acted on, or it would be acted on for ever.
+take_request() {
+    [ -e "$installer_request" ] || [ -L "$installer_request" ] || return 1
+    _ours=0
+    [ -f "$installer_request" ] && [ ! -L "$installer_request" ] && [ -O "$installer_request" ] && _ours=1
+    rm -f "$installer_request" 2>/dev/null || return 1
+    [ "$_ours" = 1 ]
+}
+
+# Waits five seconds without starting a process, because the first loop below does
+# it for as long as the container runs. It reads from a pipe that this shell holds open
+# at both ends, so nothing ever comes and it never closes. The pipe is made once.
+# If that fails, sleep does the waiting. Returns more than 0 only if that failed too.
+nap() {
+    [ -n "${_pipe:-}" ] || { exec {_pipe}<> <(:); } 2>/dev/null
+    read -r -t 5 -u "${_pipe:-}" 2>/dev/null
+    [ $? -gt 128 ] || sleep 5
+}
+
+# The script is traced into the container log, which these two loops would fill,
+# so the trace is off while they wait. This one ends if it cannot wait, rather than
+# go round without a pause.
+serve_requests() {
+    { set +x; } 2>/dev/null
+    while nap; do
+        if take_request; then
+            set -x
+            run_installer_again
+            { set +x; } 2>/dev/null
+        fi
+    done
+}
+
+# Waits $1 seconds before the next try, or until the page asks for it.
+wait_for_retry() {
+    { set +x; } 2>/dev/null
+    _left="$1"
+    while [ "$_left" -gt 0 ]; do
+        if take_request; then
+            log_message "INSTALLER: asked from the web page to try again now"
+            break
+        fi
+        nap
+        _left=$((_left - 5))
+    done
+    set -x
+}
+
+# For a client whose installer was closed before the sign-in. A signed-in client
+# is never touched. The page has looked already, but that was a moment ago, so
+# all of it is looked at again here.
+run_installer_again() {
+    if ! install_unfinished; then
+        log_message "INSTALLER: asked to run again, but the client is signed in, so nothing was done"
+        return
+    fi
+    if [ -n "$(program_pids bzdoinstall.exe)" ]; then
+        log_message "INSTALLER: asked to run again, but it is already open, so nothing was done"
+        return
+    fi
+    log_message "INSTALLER: asked from the web page to run again"
+    rm -f "$client_launched"
+    if stop_client; then
+        fetch_and_install || ! install_unfinished ||
+            log_message "INSTALLER: the installer did not run. Ask for it again on the Tools tab, or restart the container"
+        launch_client
+    else
+        # A second client beside it would only add to the trouble.
+        log_message "INSTALLER: the Backblaze window did not close, so the installer was not run. Restart the container"
+        ( set -C; : > "$client_launched" ) 2>/dev/null
+    fi
 }
 
 # Whether the last install stopped before the account sign-in was finished.
@@ -586,7 +720,7 @@ else # Client not installed, or its sign-in never finished
     retry_delay=30
     until fetch_and_install; do
         log_message "INSTALLER: Backblaze is not installed - trying again in ${retry_delay} seconds"
-        sleep "$retry_delay"
+        wait_for_retry "$retry_delay"
         retry_delay=$((retry_delay * 2))
         [ "$retry_delay" -gt 300 ] && retry_delay=300
     done

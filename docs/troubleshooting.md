@@ -22,7 +22,13 @@ The container may not be allowed to write to its config folder, so Backblaze can
 
 If that doesn't help, run the container as root by setting both to `0`. Some Synology devices also need `--privileged`. That gives the container full control of the host, so try everything else first.
 
-If the container can't download Backblaze on its first start, it keeps trying, at most five minutes apart. `docker logs Backblaze64` shows each try and why it failed, such as no internet access or a `BACKBLAZE_VERSION` that doesn't exist.
+If the container can't download Backblaze on its first start, it keeps trying, at most five minutes apart. `docker logs Backblaze64` shows each try and why it failed, such as no internet access or a `BACKBLAZE_VERSION` that doesn't exist. To make it try again straight away, select **Try the download now** on the Monitor, Status or Tools tab.
+
+### The installer was closed before you signed in
+
+Select **Run the installer again** on the Monitor, Status or Tools tab. The container closes the Backblaze window, downloads the installer again and opens it on the desktop, which takes a minute or two. Restarting the container does the same.
+
+If nothing opens, `docker logs Backblaze64` shows why. You can then ask again. The button is only there until you sign in, and it never touches a client that is signed in.
 
 ### The installer's first screen is blank except for one box
 

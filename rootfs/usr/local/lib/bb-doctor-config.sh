@@ -91,8 +91,8 @@ _cfg_signed_out=0
 if [ ! -e "$BZ/bzinfo.xml" ] && [ ! -e "$BZ/bzreports/bzserv_version.txt" ]; then
     _cfg_signed_out=1
     WARN "the client is not signed in yet, so nothing is backed up"
-    NOTE "sign in from the Backblaze window. If it does not ask, restart the container"
-    NOTE "and the sign-in comes back."
+    NOTE "sign in from the Backblaze window. If it does not ask, select Run the installer"
+    NOTE "again on the Tools tab, or restart the container."
 elif [ "$(_cfg_bool "$_cfg_status" installed)" = "false" ]; then
     # Signed in at some time, so a restart does not bring the installer back.
     _cfg_signed_out=1

@@ -32,6 +32,7 @@ import bbdata
 import bbdismiss
 import bbdoctor
 import bbexclude
+import bbinstaller
 import bbmounts
 import bbwine
 import bbrecover
@@ -2039,24 +2040,49 @@ setInterval(loadNotices, 30000);
 """
 
 
+# post() as the Tools tab has it, for the pages that had no use for one before.
+POST_JS = """function post(url, body){
+  return fetch(url, {method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json','X-Requested-With':'bb64'},
+    body:JSON.stringify(body || {})}).then(function(r){ return r.json().then(function(j){
+      if(!r.ok) throw new Error(j && j.error ? j.error : ('HTTP ' + r.status)); return j; }); });
+}
+"""
+
 # The panel that stands in for the readings until somebody signs in, once for the
-# Monitor and Status tabs so that both say the same. It goes before each page's
-# own script and uses that page's esc(). It is redrawn only when the stage
-# changes, so a poll does not take the focus from the link in it.
+# Monitor, Status and Tools tabs so that all say the same. It goes before each
+# page's own script and uses that page's esc() and post(). It is redrawn only when
+# the stage changes, so a poll does not take the focus from the button in it or
+# wipe what came of pressing it.
 SETUP_JS = """var SETUP_SHOWN = null;
 function setupPending(s){ return !!(s && s.signed_in === false); }
 function setupHtml(s){
   var desk = '<a href="/?tab=desktop" target="_top" class="to-desktop">desktop tab</a>';
   var says = {
     installing: ['Backblaze is being installed.', 'The container downloads the client first. Its installer then ' +
-      'opens on the ' + desk + ' and asks you to sign in. A download that fails is tried again, at most five ' +
-      'minutes apart, and the container log says why it failed.'],
+      'opens on the ' + desk + ' and asks you to sign in. If the download fails, the container log says ' +
+      'why, and you can ask for it again here.'],
     sign_in: ['Backblaze is waiting for you to sign in.', 'Its installer is open on the ' + desk +
       '. Nothing is backed up until you have signed in there.'],
-    closed: ['The installer was closed before anybody signed in.', 'Nothing is backed up. Restart the ' +
-      'container to bring the installer back, then sign in on the ' + desk + '.']
+    closed: ['The installer was closed before anybody signed in.', 'Nothing is backed up. Run the installer ' +
+      'again, then sign in on the ' + desk +
+      '. If it does not open, the container log says why.']
   }[s.stage] || ['Nobody has signed in to Backblaze yet.', 'Sign in on the ' + desk + '.'];
-  return '<strong>' + esc(says[0]) + '</strong> ' + says[1];
+  var ask = {installing: 'Try the download now', closed: 'Run the installer again'}[s.stage];
+  return '<strong>' + esc(says[0]) + '</strong> ' + says[1] + (ask
+    ? '<div class="setup-ask"><button type="button" id="setup-run">' + ask + '</button> ' +
+      '<span id="setup-said" role="status"></span></div>' : '');
+}
+function askInstaller(btn){
+  var said = document.getElementById('setup-said');
+  btn.disabled = true;
+  said.textContent = 'Asking';
+  // Live again after ten seconds: the request is taken within five, and a
+  // download that fails can be asked for again.
+  post('manage/installer').then(function(j){
+    said.textContent = j.detail;
+    setTimeout(function(){ btn.disabled = false; }, 10000);
+  }, function(e){ said.textContent = String(e && e.message || e); btn.disabled = false; });
 }
 function showSetup(s){
   var el = document.getElementById('setup'), stage = setupPending(s) ? s.stage : '';
@@ -2069,6 +2095,7 @@ document.addEventListener('click', function(e){
   // The link loads the whole shell again, which reconnects the desktop. Inside
   // the shell's frame, asking it to change tabs leaves the desktop as it is.
   var a = e.target;
+  if(a && a.id === 'setup-run') return askInstaller(a);
   if(!a || !a.classList || !a.classList.contains('to-desktop') || window.parent === window) return;
   if(e.ctrlKey || e.metaKey || e.shiftKey) return;
   e.preventDefault();
@@ -2134,6 +2161,7 @@ STATUS_HTML = """<!doctype html>
   .notice.n-good{border-left-color:var(--good);}
   .notice.n-info{border-left-color:var(--title);}
   .notice a{color:var(--title);}
+  .setup-ask{margin-top:8px;}
   /* Dim, so turning a warning off comes after reading it and is not the first
      thing the eye lands on. */
   .notice a.dismiss{color:var(--dim);white-space:nowrap;}
@@ -2227,7 +2255,7 @@ them.</p>
 <div class="err" id="err" hidden></div>
 
 <script>
-""" + SETUP_JS + """function esc(s){ return String(s==null?'':s).replace(/[&<>\"']/g, function(c){
+""" + POST_JS + SETUP_JS + """function esc(s){ return String(s==null?'':s).replace(/[&<>\"']/g, function(c){
   return {'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]; }); }
 // The client reports constants such as BZ_FILE_PERMANENT_BAD_PERMISSIONS.
 // Shouting an identifier at someone is not an explanation, so the prefix goes
@@ -2612,6 +2640,7 @@ TOOLS_HTML = """<!doctype html>
   button.ghost{background:transparent;color:var(--text);font-weight:400;}
   button[disabled]{opacity:.5;cursor:default;}
   a{color:var(--title);}
+  .setup-ask{margin-top:10px;}
   .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0 0;}
   .status{font-size:13px;color:var(--dim);margin-left:auto;}
   /* An option is a checkbox with the flag it stands for and what it does, so
@@ -2658,6 +2687,11 @@ TOOLS_HTML = """<!doctype html>
 the program prints it, ready to copy into a forum post or an issue.</p>
 <p class="dim" id="build"></p>
 
+<div class="panel" id="setup-card" hidden>
+  <h2>Backblaze's installer</h2>
+  <div id="setup" aria-live="polite" hidden></div>
+</div>
+
 <div id="tools"></div>
 
 <div class="panel" id="report">
@@ -2679,7 +2713,7 @@ the program prints it, ready to copy into a forum post or an issue.</p>
 <div class="err" id="err" hidden></div>
 
 <script>
-function esc(s){ return String(s==null?'':s).replace(/[&<>\"']/g, function(c){
+""" + SETUP_JS + """function esc(s){ return String(s==null?'':s).replace(/[&<>\"']/g, function(c){
   return {'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[c]; }); }
 var HDR = {'X-Requested-With':'bb64', 'Content-Type':'application/json'};
 function asJson(r){ return r.json().then(function(j){
@@ -2941,6 +2975,15 @@ get('manage/tools').then(function(j){
   j.tools.forEach(function(t){ if(t.running || t.last_job) poll(t.name, t.running || t.last_job); });
 }).catch(showErr);
 loadReport();
+// The installer's card, for as long as nobody has signed in.
+function loadSetup(){
+  get('manage/installer').then(function(j){
+    showSetup(j.setup);
+    document.getElementById('setup-card').hidden = !setupPending(j.setup);
+    if(setupPending(j.setup)) setTimeout(loadSetup, 5000);
+  }).catch(function(){ setTimeout(loadSetup, 15000); });
+}
+loadSetup();
 // A link from the Status tab can ask for a bundle straight away.
 try { if(new URLSearchParams(location.search).get('run') === 'report') buildReport(); } catch(e){}
 </script>
@@ -3554,6 +3597,10 @@ INDEX_HTML = """<!doctype html>
   #health a{color:inherit;text-decoration:underline;flex:1 1 auto;min-width:0;}
   #setup{border-color:var(--warn);line-height:1.5;}
   #setup a{color:var(--title);}
+  .setup-ask{margin-top:8px;}
+  #setup-run{font:inherit;font-weight:bold;padding:8px 12px;border-radius:2px;cursor:pointer;
+       background:var(--hi-bg);color:var(--hi-fg);border:1px solid var(--border);}
+  #setup-run[disabled]{opacity:.5;cursor:default;}
   #health{color:var(--hi-bg);background:var(--bad);padding:4px 10px;margin-bottom:18px;
        border-radius:2px;font-weight:bold;}
   /* One row per warning, each with a dismiss control, because a person may
@@ -3760,7 +3807,7 @@ INDEX_HTML = """<!doctype html>
 </main>
 <div id="footer"><span id="footer-live">live, refreshing every 2s</span><span id="footer-server"></span><span id="build"></span></div>
 <script>
-""" + SETUP_JS + """// What bounds the rate. Wine answers the ideal-send-backlog query with a fixed
+""" + POST_JS + SETUP_JS + """// What bounds the rate. Wine answers the ideal-send-backlog query with a fixed
 // 64 KB, so a connection carries at most that in flight and is limited by it
 // divided by the round trip. Stated as a measurement without advice, because on
 // a live container the observed rate has been seen above what this predicts. It
@@ -5132,6 +5179,11 @@ class Handler(BaseHTTPRequestHandler):
                                 for n in bbapi.ORDER],
                 "groups": {g: list(m) for g, m in bbapi.GROUPS.items()}})
             return True
+        if path == "/manage/installer":
+            # Looked up now rather than taken from the last snapshot, so that the
+            # button on the Tools tab goes as soon as it has nothing to offer.
+            self._json(200, {"schema": bbapi.SCHEMA, "setup": bbdata.setup_state()})
+            return True
         if path == "/manage/tools":
             self._json(200, {"schema": bbapi.SCHEMA, "build": BUILD_LABEL,
                              "tools": bbtools.describe()})
@@ -5336,6 +5388,20 @@ class Handler(BaseHTTPRequestHandler):
             st["schema"] = bbapi.SCHEMA
             st["joined_existing"] = joined
             self._json(202, st)
+            return
+        if path == "/manage/installer":
+            # Leaves a request and starts nothing. startapp.sh acts on it, after
+            # checking for itself that nobody has signed in.
+            try:
+                ok, said = bbinstaller.ask()
+            except OSError as exc:
+                sys.stderr.write("bb-monitor-web: the installer could not be asked for: %s\n" % exc)
+                self._json(500, {"schema": bbapi.SCHEMA,
+                                 "error": "The installer could not be asked for. Restart the container to run it again."})
+                return
+            sys.stderr.write("bb-monitor-web: web session asked for the installer: %s\n" % said)
+            self._json(202 if ok else 409, {"schema": bbapi.SCHEMA, "ok": ok, "detail": said}
+                       if ok else {"schema": bbapi.SCHEMA, "error": said})
             return
         if path == "/manage/report":
             if not bbreport.available():

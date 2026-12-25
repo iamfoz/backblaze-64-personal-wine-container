@@ -185,6 +185,10 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   the sign-in.
 - `/api/v1/status` has a new `setup` object that says whether the client is signed in and how far
   its installation is. `state` has not changed.
+- If Backblaze's installer was closed before you signed in, **Run the installer again** on the
+  Monitor, Status or Tools tab brings it back without a restart of the container. It does nothing to
+  a client that is signed in. While the first download waits to be tried again, **Try the download
+  now** starts it straight away.
 
 ### Fixed
 

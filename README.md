@@ -104,7 +104,7 @@ services:
 
 4. Wait while Backblaze looks through your drives, then select **OK**.
 
-Until you've signed in, the Monitor and Status tabs say whether Backblaze is still being downloaded, its installer is waiting for you, or the installer was closed.
+Until you've signed in, the Monitor and Status tabs say whether Backblaze is still being downloaded, its installer is waiting for you, or the installer was closed. If it was closed, **Run the installer again** there or on the Tools tab brings it back. It does nothing to a client that is signed in.
 
 ### After you sign in
 

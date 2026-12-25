@@ -4056,6 +4056,101 @@ if shutil.which("node"):
        "the Tools tab colours the longer OK as an OK")
 ok(set(bbdata.SETUP_LINES) == {"installing", "sign_in", "closed"}, "the terminal monitor has a line for each stage but the last")
 
+# ---- asking for the installer again -----------------------------------------------------
+# The page only leaves a file for startapp.sh, and must refuse where that would do
+# nothing. What startapp.sh then does is in test-installer.sh.
+import stat
+import bbinstaller
+
+_asked = os.path.join(FIX, "installer-request")
+_kept = [(bbinstaller, "REQUEST", bbinstaller.REQUEST), (bbdata, "setup_state", bbdata.setup_state)]
+_startapp = open(os.path.join(HERE, "..", "rootfs", "startapp.sh"), encoding="utf-8").read()
+ok('installer_request="%s"\n' % bbinstaller.REQUEST in _startapp, "startapp.sh looks for the request where the page leaves it")
+ok('client_launched="%s"\n' % bbdata.CLIENT_LAUNCHED in _startapp, "and the page looks for the launched client where startapp.sh marks it")
+_srv = bbweb.ThreadingHTTPServer(("127.0.0.1", 0), bbweb.Handler)
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+
+
+def _installer(method="POST", path="/manage/installer", header=True):
+    c = http.client.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=10)
+    try:
+        c.request(method, path, "{}" if method == "POST" else None, {"X-Requested-With": "bb64"} if header else {})
+        r = c.getresponse()
+        return r.status, json.loads(r.read() or b"{}")
+    finally:
+        c.close()
+
+
+_err, sys.stderr = sys.stderr, io.StringIO()
+try:
+    bbinstaller.REQUEST = _asked
+    _now_at = lambda stage: setattr(bbdata, "setup_state", lambda: {"signed_in": stage == "signed_in", "stage": stage})
+    for _st, _word in (("signed_in", "already signed in"), ("sign_in", "already open")):
+        _now_at(_st)
+        _got = _installer()
+        ok(_got[0] == 409 and _word in _got[1].get("error", "") and not os.path.lexists(_asked),
+           "%s: refused in plain words, and nothing is left: %r" % (_st, _got))
+    ok(_installer("GET")[1]["setup"]["stage"] == "sign_in", "the Tools tab gets the stage as it is now")
+    _now_at("closed")
+    ok(_installer(header=False)[0] == 403 and not os.path.lexists(_asked), "a post from another site leaves nothing")
+    for _path in ("/manage/tools/installer", "/api/v1/tools/installer", "/api/v1/installer"):
+        ok(_installer(path=_path)[0] in (401, 404) and not os.path.lexists(_asked), "it is not to be had at %s" % _path)
+    ok("installer" not in bbtools.TOOLS, "nor is it one of the tools")
+    for _st in ("closed", "installing"):
+        _now_at(_st)
+        _got = _installer()
+        _is_file = os.path.lexists(_asked) and os.lstat(_asked)
+        ok(_got[0] == 202 and _got[1]["detail"] and _is_file and stat.S_ISREG(_is_file.st_mode)
+           and stat.S_IMODE(_is_file.st_mode) == 0o600 and _is_file.st_size == 0, "%s: the request is left: %r" % (_st, _got))
+        ok(_installer()[0] == 202 and os.lstat(_asked).st_ino == _is_file.st_ino, "%s: and asking twice leaves the one" % _st)
+        os.remove(_asked)
+    _other = os.path.join(FIX, "not-the-request")
+    for _there in (True, False):
+        if _there:
+            with open(_other, "w") as fh:
+                fh.write("keep")
+        os.symlink(_other, _asked)
+        ok(_installer()[0] == 202 and not os.path.islink(_asked) and os.path.isfile(_asked),
+           "a link in its place is replaced by a file")
+        ok((open(_other).read() == "keep") if _there else not os.path.exists(_other), "and what it points to is left alone")
+        os.remove(_asked)
+        if _there:
+            os.remove(_other)
+    os.mkdir(_asked)
+    _got = _installer()
+    ok(_got[0] == 500 and "Restart the container" in _got[1].get("error", "") and "Errno" not in _got[1]["error"],
+       "a request that cannot be left is an error in plain words that says what to do: %r" % (_got,))
+    ok("Errno" in sys.stderr.getvalue(), "and the reason is in the container log")
+    os.rmdir(_asked)
+finally:
+    sys.stderr = _err
+    for _mod, _n, _v in _kept:
+        setattr(_mod, _n, _v)
+    _srv.shutdown(); _srv.server_close()
+
+for _name in ("STATUS_HTML", "INDEX_HTML", "TOOLS_HTML"):
+    _page = getattr(bbweb, _name)
+    ok(len(re.findall(r"^function post\(", _page, re.M)) == 1 and "post('manage/installer')" in _page and 'id="setup"' in _page,
+       "%s can ask for it, through its post()" % _name)
+# The same words stand there for a first download, which is tried again by itself,
+# and for one asked for on the page, which is not.
+ok("minutes apart" not in bbweb.SETUP_JS and "tried again" not in bbweb.SETUP_JS,
+   "the panel does not promise that a failed download is tried again")
+if shutil.which("node"):
+    _buttons = _js(bbweb.TOOLS_HTML, ["esc", "setupHtml"],
+                   "return ['installing', 'sign_in', 'closed'].map(function(s){"
+                   " return (setupHtml({stage: s}).match(/id=\"setup-run\">([^<]*)</) || [])[1] || null; });")
+    ok(_buttons == ["Try the download now", None, "Run the installer again"], "the button goes by the stage: %r" % _buttons)
+    _press = """
+      var said = {}, btn = {disabled: false}, out = [];
+      document = {getElementById: function(){ return said; }}; setTimeout = function(f, ms){ out.push(ms); };
+      post = function(url){ return {then: function(good, bad){ %s; out.push(url, said.textContent, btn.disabled); }}; };
+      askInstaller(btn); return out;"""
+    ok(_js(bbweb.TOOLS_HTML, ["askInstaller"], _press % "good({detail: 'Asked.'})") == [10000, "manage/installer", "Asked.", True],
+       "pressing it shows the answer, and it cannot be pressed twice in a row")
+    ok(_js(bbweb.TOOLS_HTML, ["askInstaller"], _press % "bad(new Error('No.'))") == ["manage/installer", "No.", False],
+       "a refusal is shown, and the button works again")
+
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))
     for m in XPASS:
