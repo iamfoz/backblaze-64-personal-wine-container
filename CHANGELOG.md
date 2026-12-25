@@ -175,7 +175,8 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 - The API's event stream, `GET /api/v1/events`, now delivers events as they happen. nginx held the
   whole response back, so a consumer on port 5800 received nothing, not even the fifteen-second
-  keep-alive.
+  keep-alive. Revoking the key, its expiry or switching the API off now ends a stream that is
+  already open.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

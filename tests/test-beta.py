@@ -1757,6 +1757,64 @@ except ValueError as exc:
     ok(bbquiet.load() == _before, "a bad value refuses the whole file before anything is written: %s" % exc)
 bbconfig.available = _avail_before
 
+# ---- the event stream -------------------------------------------------------------------
+# Over a real socket, since the headers and the end of the connection are what
+# is under test. nginx holds a response back until it is complete unless the
+# response says otherwise, and this one never completes. And a stream outlives
+# the check made when it was opened, so a key revoked since has to end it.
+import http.client, http.server
+
+
+class _QuietHandler(bbweb.Handler):
+    def log_message(self, *a): pass
+
+
+_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _QuietHandler); _srv.daemon_threads = True
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+
+
+def _bump():
+    with bbweb._events_cv:
+        bbweb._events_seq += 1
+        bbweb._events_cv.notify_all()
+
+
+def _stream(secret):
+    c = http.client.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=5)
+    c.request("GET", "/api/v1/events", headers={"Authorization": "Bearer " + secret})
+    r = c.getresponse()
+    r.readline(); r.readline()                       # the opening comment
+    return c, r
+
+
+def _ends(r):
+    """True when the server closes the stream rather than sending more."""
+    _bump()
+    try:
+        while True:
+            line = r.readline()
+            if not line:
+                return True
+            if line.startswith(b"data:"):
+                _bump()
+    except OSError:
+        return False
+
+
+bbapi.set_enabled(True)
+_ev_rec, _ev_secret = bbapi.create("stream", ["read"])
+_c, _r = _stream(_ev_secret)
+ok(_r.status == 200 and _r.getheader("X-Accel-Buffering") == "no", "the event stream tells nginx not to hold it back")
+ok(_r.readline() == b"event: state\n", "and its first message is the current state")
+bbapi.revoke(_ev_rec["id"])
+ok(_r.status == 200 and _ends(_r), "revoking the key ends a stream that is already open")
+_c.close()
+_ev_rec, _ev_secret = bbapi.create("stream again", ["read"])
+_c, _r = _stream(_ev_secret)
+bbapi.set_enabled(False)
+ok(_r.status == 200 and _ends(_r), "and so does switching the API off")
+bbapi.set_enabled(True); _c.close(); bbapi.revoke(_ev_rec["id"]); _srv.shutdown(); _srv.server_close()
+
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))
     for m in XPASS:
