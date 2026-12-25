@@ -126,6 +126,20 @@ hasnt "$LOGGED" "DRIVE: J:" "start-up: nor does one that is set up"
 TRACED="$(as_user env BB_MOUNTS_FILE="$FX/mounts" bash -c 'log_message(){ :; }; set -x; . "$1"' _ "$FX/block.sh" 2>&1)"
 hasnt "$TRACED" "awk" "start-up: the check itself stays out of the traced log"
 
+# Z: is Wine's own link to the container's files, so a folder mounted there is
+# logged and Z: is left as it is.
+awk '/^for x in [{]d[.][.]z[}]; do/{on=1} /^# Say which drives are protected/{exit} on{print}' "$ROOTFS/startapp.sh" \
+    | sed -e "s#\"/drive_#\"$FX/zed/drive_#g" > "$FX/map.sh"
+grep -q "ln -s" "$FX/map.sh" || { echo "FAIL could not find the mapping block in startapp.sh"; FAILED=$((FAILED+1)); }
+mapped(){ env WINEPREFIX="$FX/zed/" bash -c 'log_message(){ echo "$1"; }; . "$1"' _ "$FX/map.sh" 2>&1; }
+mkdir -p "$FX/zed/dosdevices" "$FX/zed/drive_d"; ln -s / "$FX/zed/dosdevices/z:"
+hasnt "$(mapped)" "drive_z" "start-up: nothing about Z: when nothing is mounted there"
+mkdir "$FX/zed/drive_z"
+has "$(mapped)" "DRIVE: /drive_z is not mapped, because Wine uses Z: for the container's own files" "start-up: a folder mounted at /drive_z is logged as not mapped"
+is "start-up: Z: still points at the container, and D: is mapped" "$(readlink "$FX/zed/dosdevices/z:") $(readlink "$FX/zed/dosdevices/d:")" "/ $FX/zed/drive_d/"
+ln -sfn "$FX/zed/drive_z" "$FX/zed/dosdevices/z:"
+hasnt "$(mapped)" "not mapped" "start-up: nor is it logged when Z: was pointed at it by hand"
+
 # ---- bb-doctor ------------------------------------------------------------------------
 mkdir -p "$FX/wine/dosdevices" "$FX/bz"
 for x in d e f g h i j k; do ln -s "$FX/drive_$x" "$FX/wine/dosdevices/$x:"; done

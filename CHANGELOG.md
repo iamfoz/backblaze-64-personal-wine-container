@@ -194,6 +194,14 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - `bb-doctor` no longer hangs when Wine does. It asked the client for its settings with no time
   limit, so a stuck Wine stopped the report before the storage, memory and backup checks. It now
   gives up after 45 seconds, says so and carries on.
+- A first start that can't download Backblaze keeps trying, at most five minutes apart, and the
+  start-up log says why each try failed, including a `BACKBLAZE_VERSION` that doesn't exist. One
+  failed download used to leave an empty desktop until the container was restarted. A download that
+  stalls is now given up after a minute; it used to hold up start-up for good.
+- `MOUNTPOINTS_AS_DIRS` accepts `on` and `off`, and ignores and logs a value that is neither one of
+  its words nor drive letters, such as `d,e` or `de`. `on` used to mean drives N: and O:, and `off`
+  F: and O:. A folder mounted at `/drive_z` is now logged as not mapped, because Wine uses Z:
+  itself, and the README no longer offers that letter.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

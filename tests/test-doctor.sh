@@ -417,8 +417,17 @@ mpis "all is every drive" "$(mpval all)" "1"
 mpis "true is every drive" "$(mpval TRUE)" "1"
 mpis "letters are normalised" "$(mpval "E:, d:,e")" "de"
 mpis "A: to C: are never candidates" "$(mpval "a,c,z")" "z"
+for v in on On enabled yes 1 '"all"'; do mpis "'$v' is every drive" "$(mpval "$v")" "1"; done
+for v in off OFF disabled no none 0; do mpis "'$v' is off" "$(mpval "$v")" ""; done
+for v in de "d e" "d;e" " D:, E: " '"d,e"' "'D,E'"; do mpis "'$v' is D: and E:" "$(mpval "$v")" "de"; done
+# A word used to be read as the drive letters in it.
+for v in enable every never ed d/e '*' 2; do mpis "'$v' is not understood, so it is off" "$(mpval "$v")" ""; done
+mpignored(){ env MOUNTPOINTS_AS_DIRS="$1" BB_MOUNTPOINTS_STORE="$MPSTORE" sh -c '. "$1"; bb_mountpoints_ignored && echo yes || echo no' _ "$MPLIB"; }
+mpis "a word it does not know can be reported" "$(mpignored every)" yes
+mpis "and nothing it knows is" "$(for v in "" all on off none d "d,e"; do mpignored "$v"; done | sort -u)" no
 echo '{"drives": "n"}' > "$MPSTORE"
 mpis "the stored choice wins over the variable" "$(mpval all)" "n"
+mpis "and with one stored, an unknown word in the variable does not matter" "$(mpignored every)" no
 echo '{"drives": ""}' > "$MPSTORE"
 mpis "a stored empty choice is no drives, whatever the variable says" "$(mpval all)" ""
 rm -f "$MPSTORE"

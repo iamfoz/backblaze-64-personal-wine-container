@@ -34,11 +34,17 @@ def letters(value):
 
 def from_variable(raw):
     """The Wine value for the container variable: "1" for every drive, letters
-    for some, "" for none."""
-    v = (raw or "").strip().lower()
-    if v in ("all", "true", "yes", "1"):
+    for some, "" for none or for a value that is not understood. Letters can
+    stand together (de), but only in order and once each, so that a word is not
+    read as drives. Quotes are dropped, because Compose can pass them on."""
+    v = (raw or "").replace('"', "").replace("'", "").strip().lower()
+    if v in ("all", "true", "yes", "1", "on", "enabled"):
         return "1"
-    if v in ("", "false", "no", "0", "none"):
+    if v in ("", "false", "no", "0", "none", "off", "disabled"):
+        return ""
+    if not re.fullmatch(r"[a-z,:; ]*", v):
+        return ""
+    if any(len(t) > 1 and t != letters(t) for t in re.split("[,:; ]+", v)):
         return ""
     return letters(v)
 

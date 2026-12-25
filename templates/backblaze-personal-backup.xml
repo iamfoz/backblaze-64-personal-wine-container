@@ -62,7 +62,7 @@ Note on the beta tag: the :beta image runs this project's own build of Wine, wit
     Target="/drive_d/"
     Default=""
     Mode="rw"
-    Description="Optional: map a host path to back up as drive D. Backblaze has to be able to write to the .bzvol folder it keeps at the top of the drive. To protect your files, you can make this path Read Only and add a second path for that folder: see Read-only drives in the project's README. Repeat with /drive_e/, /drive_f/, etc. for additional locations."
+    Description="Optional: map a host path to back up as drive D. Backblaze has to be able to write to the .bzvol folder it keeps at the top of the drive. To protect your files, you can make this path Read Only and add a second path for that folder: see Read-only drives in the project's README. Repeat with /drive_e/, /drive_f/, etc. for additional locations, up to /drive_y/."
     Type="Path"
     Display="always"
     Required="false"

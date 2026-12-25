@@ -41,7 +41,7 @@ if [ ! -f "${WINEPREFIX}system.reg" ]; then
     wineserver -w
 fi
 
-# Map the host backup drives (/drive_d .. /drive_z) to Wine drive letters by
+# Map the host backup drives (/drive_d .. /drive_y) to Wine drive letters by
 # creating dosdevices symlinks. This MUST happen here - before the first Wine
 # command that starts the long-lived wineserver (force_windows_10 below). Wine
 # only enumerates its drives when the server starts, so a symlink created later
@@ -56,13 +56,19 @@ for x in {d..z}; do
         ln -s "/drive_${x}/" "${WINEPREFIX}dosdevices/${x}:"
     fi
 done
+# A prefix has z: -> / from the moment Wine creates it, so the loop above leaves
+# Z: alone. It stays that way: Wine needs a drive letter that covers the
+# container's own files, such as the program that runs the installer.
+if test -d "/drive_z" && ! test "${WINEPREFIX}dosdevices/z:" -ef "/drive_z"; then
+    log_message "DRIVE: /drive_z is not mapped, because Wine uses Z: for the container's own files. Mount that folder as one of /drive_d to /drive_y instead"
+fi
 
 # Say which drives are protected from everything in this container, and which
 # ones the client will refuse because it has nowhere to write on them. A drive
 # mounted read-only needs its .bzvol folder mounted again on top of it.
 if [ -r /usr/local/lib/bb-drive-access.sh ]; then
     . /usr/local/lib/bb-drive-access.sh
-    for x in {d..z}; do
+    for x in {d..y}; do
         test -d "/drive_${x}" || continue
         _da_letter="$(printf '%s' "$x" | tr 'a-z' 'A-Z')"
         # Traced, the check would add a dozen lines to the log for each drive.
@@ -86,6 +92,9 @@ fi
 if [ -r /usr/local/lib/bb-mountpoints.sh ]; then
     . /usr/local/lib/bb-mountpoints.sh
     _mp_value="$(bb_mountpoints_value)"
+    if bb_mountpoints_ignored; then
+        log_message "DRIVE: MOUNTPOINTS_AS_DIRS=${MOUNTPOINTS_AS_DIRS} is not understood, so it is left off. Use all, off or drive letters such as d,e"
+    fi
     if [ -n "$_mp_value" ] && [ -r /usr/local/lib/bb-wine-switches.sh ] \
        && [ "$(. /usr/local/lib/bb-wine-switches.sh; bb_ws_state WINE_MOUNTPOINTS_AS_DIRS)" = absent ]; then
         log_message "DRIVE: datasets as folders is set, but this Wine has no such patch (it needs latest-patched or the beta)"
@@ -247,8 +256,26 @@ handle_error() {
     start_app # Start app even if there is a problem with the updater
 }
 
+# A download that stalls is given up after a minute, so it cannot hold up
+# start-up for ever. There is no limit on the whole download, because a slow
+# line may need a long time.
+bounded_curl() {
+    curl "$@" --connect-timeout 20 --speed-limit 1024 --speed-time 60
+}
+
+# Without a client there is nothing to start, so fetch_and_install returns and
+# the first install tries again. With one, it is started as it is.
+install_failed() {
+    if client_usable; then
+        handle_error "$1"
+    else
+        log_message "Error: $1"
+    fi
+}
+
+# Returns 1 if it could not install the client and there is none to start.
 fetch_and_install() {
-    cd "$install_exe_path" || handle_error "INSTALLER: can't navigate to $install_exe_path"
+    cd "$install_exe_path" || { install_failed "INSTALLER: can't navigate to $install_exe_path"; return 1; }
     log_message "INSTALLER: downloading the latest Backblaze installer"
     # a pinned BACKBLAZE_VERSION comes from Backblaze's versioned URL,
     # the newest client otherwise.
@@ -257,7 +284,13 @@ fetch_and_install() {
         installer_url="https://secure.backblaze.com/api/install_backblaze?file=bzinstall-win32-${BACKBLAZE_VERSION}.exe"
         log_message "INSTALLER: BACKBLAZE_VERSION=${BACKBLAZE_VERSION}, fetching that installer"
     fi
-    curl -fL "$installer_url" --output "install_backblaze.exe" || handle_error "INSTALLER: failed to download installer"
+    http_code="$(bounded_curl -fL "$installer_url" --output "install_backblaze.exe" -w '%{http_code}')"
+    curl_exit=$?
+    if [ "$curl_exit" -ne 0 ]; then
+        [ "$http_code" = 404 ] && log_no_such_version
+        install_failed "INSTALLER: failed to download installer (curl exit code $curl_exit, HTTP status ${http_code:-none})"
+        return 1
+    fi
     # Backblaze 10.x ships an MSI whose WiX OS-version action rejects Wine
     # (GetVersionEx reports Windows 8 to unmanifested processes, and there is no
     # way to manifest the builtin msiexec). The installer is just a CAB wrapper,
@@ -273,8 +306,11 @@ fetch_and_install() {
 
     src_dir="$(dirname "$(find "$extract_dir" -iname 'bzdoinstall.exe' | head -1)")"
     if [ ! -f "$src_dir/bzdoinstall.exe" ]; then
-        handle_error "INSTALLER: bzdoinstall.exe not found after extracting install_backblaze.exe"
-        return
+        # Backblaze answers for a version it does not have with a web page, not
+        # a 404, so the file is what shows it. A Windows program starts with MZ.
+        [ "$(head -c 2 install_backblaze.exe | tr -d '\0')" = MZ ] || log_no_such_version
+        install_failed "INSTALLER: bzdoinstall.exe not found after extracting install_backblaze.exe"
+        return 1
     fi
 
     # Place the program files into the install directory. bzdoinstall.exe does
@@ -288,16 +324,25 @@ fetch_and_install() {
     # sign-in in the GUI (sign in via the web UI). On later runs it detects the
     # existing account and finalises (registers and starts bzserv).
     log_message "INSTALLER: launching bzdoinstall.exe"
-    cd "$src_dir" || handle_error "INSTALLER: can't navigate to $src_dir"
+    cd "$src_dir" || { install_failed "INSTALLER: can't navigate to $src_dir"; return 1; }
     # Through installer-redraw.exe, which has it draw its first screen again after
     # Wine has wiped it (build/installer-redraw.c), and returns its exit code.
     wine /usr/local/lib/installer-redraw.exe bzdoinstall.exe -doinstall "$(winepath -w "$src_dir")"
     install_exit=$?
     log_message "INSTALLER: bzdoinstall.exe exited with code $install_exit"
     if [ ! -f "$bb_dir/bzbui.exe" ]; then
-        handle_error "INSTALLER: bzbui.exe missing after install (bzdoinstall exit code: $install_exit)"
+        install_failed "INSTALLER: bzbui.exe missing after install (bzdoinstall exit code: $install_exit)"
+        return 1
     fi
+    return 0
+}
 
+log_no_such_version() {
+    if [ -n "${BACKBLAZE_VERSION:-}" ]; then
+        log_message "INSTALLER: Backblaze sent no installer for BACKBLAZE_VERSION=${BACKBLAZE_VERSION}. Check that the version number exists"
+    else
+        log_message "INSTALLER: Backblaze's download address did not return an installer"
+    fi
 }
 
 # Backblaze's bzbui.exe references its high-DPI skin assets with hyphenated names
@@ -428,12 +473,16 @@ install_unfinished() {
     [ ! -e "$account_file" ] && [ ! -e "$local_version_file" ]
 }
 
-if [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ] && ! install_unfinished; then
+client_usable() {
+    [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ] && ! install_unfinished
+}
+
+if client_usable; then
     check_url_validity() {
         url="$1"
-        if http_code=$(curl -s -o /dev/null -w "%{http_code}" "$url"); then
+        if http_code=$(bounded_curl -s -o /dev/null -w "%{http_code}" "$url"); then
             if [ "$http_code" -eq 200 ]; then
-                content_type=$(curl -s -I "$url" | grep -i content-type | cut -d ':' -f2)
+                content_type=$(bounded_curl -s -I "$url" | grep -i content-type | cut -d ':' -f2)
                 if echo "$content_type" | grep -q "xml"; then
                     return 0 # Valid XML content found
                 fi
@@ -497,7 +546,7 @@ if [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ] && ! install_
 
             for url in $urls; do
                 if check_url_validity "$url"; then
-                    xml_content=$(curl -s "$url") || handle_error "UPDATER: Failed to fetch XML content"
+                    xml_content=$(bounded_curl -s "$url") || handle_error "UPDATER: Failed to fetch XML content"
                     xml_version=$(echo "$xml_content" | grep -o '<update win32_version="[0-9.]*"' | cut -d'"' -f2)
                     local_version=$(cat "$local_version_file") || handle_error "UPDATER: Failed to read local version from $local_version_file"
                     log_message "UPDATER: Installed Version=$local_version"
@@ -525,6 +574,14 @@ if [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ] && ! install_
 else # Client not installed, or its sign-in never finished
     [ -f "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" ] &&
         log_message "INSTALLER: the last install stopped before the sign-in was finished - running the installer again"
-    fetch_and_install &&
+    # There is no client to fall back on, so keep trying. Exiting instead would
+    # stop a container that has no restart policy for good.
+    retry_delay=30
+    until fetch_and_install; do
+        log_message "INSTALLER: Backblaze is not installed - trying again in ${retry_delay} seconds"
+        sleep "$retry_delay"
+        retry_delay=$((retry_delay * 2))
+        [ "$retry_delay" -gt 300 ] && retry_delay=300
+    done
     start_app
 fi
