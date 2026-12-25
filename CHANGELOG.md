@@ -216,6 +216,15 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - If one of those files does belong to the wrong user, the page and the command line now say which
   file it is and give the command that fixes it. The page used to lose its connection with no
   message, and the commands printed a Python traceback.
+- `bb-report` bundles no longer give away names and secrets they used to miss: a second path on a
+  line, the names of ZFS datasets, network shares and volumes, the machine's name, IPv6 addresses,
+  and tokens or passwords in JSON, XML or under longer names such as `auth_token`. Paths to Windows'
+  own folders and Backblaze's are now readable, as they say nothing about you and most of the
+  client's errors name one. The bundle also finds the start-up log when `STARTUP_LOGFILE` has moved
+  it.
+- A settings file exported without a passphrase no longer includes the body of a custom
+  notification, where some services take their key. The monitor has also stopped writing the full
+  path of every large file to a log in `/tmp` that grew without limit.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

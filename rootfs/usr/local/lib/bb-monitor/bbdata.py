@@ -34,7 +34,6 @@ MEMINFO = "/proc/meminfo"
 CG2 = "/sys/fs/cgroup"
 CG1 = "/sys/fs/cgroup/memory"
 INT = 2.0
-MPLOG = "/tmp/bb_multipart_bzdone.log"
 
 # Files the client keeps its state in. Everything here was found by surveying
 # a live bzdata tree. See scratch/bzdata-survey-findings.md for what each holds.
@@ -54,7 +53,7 @@ BZINFO = BZ + "/bzinfo.xml"
 # describe as memory-tight that is a monitor process that grows all week. Each is
 # bounded to its most recently touched entries, oldest dropped first. Anything
 # still in flight is touched on every poll, so it is never the one dropped.
-_SEEN_MAX = 400           # per-file entries kept in _part_seen and _logged
+_SEEN_MAX = 400           # per-file entries kept in _part_seen
 _CHUNK_FILES_MAX = 50     # files kept in _chunk_seen, each a whole chunk map
 
 
@@ -73,7 +72,6 @@ def _touch(d, key, value, limit=_SEEN_MAX):
     return value
 
 
-_logged = {}                # file name -> True, an ordered set for the one-off log line
 _inflight = {}
 # Pushes that ended but whose completion line had not landed by the poll that
 # found them gone, kept for a few more polls:
@@ -1634,16 +1632,6 @@ def gather(prev):
                 fsize = os.path.getsize("/config/wine/dosdevices/%s:%s" % (win[0].lower(), win[2:].replace("\\", "/")))
             except OSError:
                 pass
-        if fsize > part * 1.5 and name not in _logged:
-            _touch(_logged, name, True)
-            try:
-                with open(MPLOG, "a") as fh:
-                    fh.write("%s  file=%d part=%d ~parts=%d\n" % (time.strftime("%F %T"), fsize, part, -(-fsize // part)))
-                    for i, fl in enumerate(fields):
-                        fh.write("   [%02d] %r\n" % (i, fl))
-                    fh.write("\n")
-            except OSError:
-                pass
         try:
             el = ts - calendar.timegm(time.strptime(mg.group(1), "%Y%m%d%H%M%S"))
         except ValueError:
@@ -1819,12 +1807,6 @@ def gather(prev):
                 # is the one being worked on, and the size divided by the part size
                 # stands in when it is not.
                 total = ctotal if (cname == nm and ctotal) else max(1, -(-fs // part))
-                try:
-                    with open(MPLOG, "a") as fh:
-                        fh.write("%s  BUNDLE %s file=%d part=%d total=%d\n"
-                                 % (time.strftime("%F %T"), nm[:60], fs, part, total))
-                except OSError:
-                    pass
                 b = {"chunked": True, "name": nm, "done": 0, "total": total,
                      "bytes": 0, "first": end - el, "last": end}
                 _recent.append(b)
