@@ -74,20 +74,29 @@ fi
 INTERVAL="${WATCHDOG_INTERVAL:-300}"
 COOLDOWN_MIN="${COOLDOWN_MIN:-30}"
 FD_RESTART_PCT="${FD_RESTART_PCT:-85}"
-case "$FD_RESTART_PCT" in ''|*[!0-9]*) FD_RESTART_PCT=85 ;; esac
-[ "$FD_RESTART_PCT" -lt 10 ] && FD_RESTART_PCT=10
 last_fd_restart=0
 STALL_MIN="${STALL_MIN:-20}"
 last_action=0
 down_seen=0        # a DOWN was acted on at the previous action, so it has persisted
+frozen_said=0      # the safety freeze has been logged
 
-# All three must be plain positive integers. sleep rejects a suffixed value such
+# All of them must be plain whole numbers. sleep rejects a suffixed value such
 # as "5 min" and returns immediately, which without validation turns this loop
-# into a fork storm on a host that is usually short of resources already.
-int_or() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
+# into a fork storm on a host that is usually short of resources already, and so
+# would an interval of 0. Leading zeros are dropped because dash reads 010 as
+# octal in arithmetic and exits on 08.
+int_or() {
+    case "$1" in
+        ''|*[!0-9]*) echo "$2" ;;
+        *) _v="${1#"${1%%[!0]*}"}"; echo "${_v:-0}" ;;
+    esac
+}
 INTERVAL="$(int_or "$INTERVAL" 300)"
+[ "$INTERVAL" = 0 ] && INTERVAL=300
 COOLDOWN_MIN="$(int_or "$COOLDOWN_MIN" 30)"
 STALL_MIN="$(int_or "$STALL_MIN" 20)"
+FD_RESTART_PCT="$(int_or "$FD_RESTART_PCT" 85)"
+[ "$FD_RESTART_PCT" -lt 10 ] && FD_RESTART_PCT=10
 
 # The cooldown must exceed bb-health's stall threshold. Killing the deadlocked
 # threads does not advance the transmit log. Only the respawned pass writing a
@@ -160,13 +169,22 @@ say "started: checking every ${INTERVAL}s (cooldown ${COOLDOWN_MIN}m)"
 
 # The Settings tab's switch. Off means leave: the service script that started
 # this parks until it is switched on again, so no bb-watchdog process exists
-# while it is off, the same as with the variable unset.
+# while it is off, the same as with the variable unset. The rule is that
+# script's: the file decides when it exists, and ENABLE_WATCHDOG when it does not.
 SWITCH=/config/bb-api/watchdog.json
+
+wanted() {
+    if [ -r "$SWITCH" ]; then
+        grep -q '"enabled": *true' "$SWITCH"
+    else
+        [ "${ENABLE_WATCHDOG:-false}" = "true" ]
+    fi
+}
 
 while true; do
     sleep "$INTERVAL" || sleep 300
 
-    if [ -r "$SWITCH" ] && grep -q '"enabled": *false' "$SWITCH"; then
+    if ! wanted; then
         say "switched off from Settings - stopping"
         echo disabled > /tmp/.bb-watchdog-state 2>/dev/null
         exit 0
@@ -188,7 +206,14 @@ while true; do
 
     status="$(bb-health 2>/dev/null)" || true
     case "$status" in
-        OK*|"") down_seen=0; continue ;;
+        OK*|"") down_seen=0; frozen_said=0; continue ;;
+        # Only a person can clear a safety freeze. It is not acted on, and it
+        # must not start the cooldown, or a real fault would wait it out.
+        FROZEN*)
+            down_seen=0
+            [ "$frozen_said" = 1 ] || say "${status} - nothing here can clear it"
+            frozen_said=1
+            continue ;;
     esac
 
     if cooling_down; then

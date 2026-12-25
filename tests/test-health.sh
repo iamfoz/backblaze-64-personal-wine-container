@@ -204,6 +204,14 @@ ok "HANG" "$(run)" "a stuck push child with the service down reads as HANG, not 
 mkproc "bzbui.exe -noquiet"; procage 100 600
 ok "DOWN" "$(run)" "with no pass to stop the outage reads as DOWN"
 
+# 28. every state the check can print is in its own help and in both documents
+for s in $(grep -oE '^ *echo "[A-Z]+' "$SRC" | tr -dc 'A-Z\n' | sort -u); do
+    ok 1 "$(sh "$SRC" --help | grep -c "^  $s ")" "$s is in the help text"
+    for d in README.md docs/troubleshooting.md; do
+        ok 1 "$(grep -c "^| \`$s\` |" "$HERE/../$d")" "$s is in the table in $d"
+    done
+done
+
 echo
 echo "$FAILED failures"
 exit $(( FAILED > 0 ? 1 : 0 ))

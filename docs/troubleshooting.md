@@ -76,12 +76,13 @@ docker exec Backblaze64 bb-health
 | `HANG` | A backup is stuck on an upload that will never finish. Either the log has stopped, one 10 MB part has been uploading for 20 minutes, or the client is waiting for an upload process that no longer exists. |
 | `DOWN` | Backblaze's background service, `bzserv`, has stopped, so no backup can start. The container restarts it within five minutes. |
 | `WEDGE` | A lock file left by an earlier backup stops every new one from starting. This follows an out-of-memory kill, or a restart in the middle of a backup. |
+| `FROZEN` | Backblaze has safety-frozen the backup. Nothing in the container can clear this. Follow [Backblaze's steps](https://www.backblaze.com/computer-backup/docs/resolve-a-safety-freeze). |
 
 `HANG` and `WEDGE` need several signs to agree before they're reported. For `WEDGE`, the lock file must exist, the log must show repeated failures to take it, and no running backup may be old enough to own it.
 
 ## Automatic recovery
 
-Set `ENABLE_WATCHDOG=true`, or use the switch under **Settings > Automatic recovery**, and the container repairs these faults itself. It checks every five minutes:
+Set `ENABLE_WATCHDOG=true`, or use the switch under **Settings > Automatic recovery**, and the container repairs these faults itself, except `FROZEN`. It checks every five minutes:
 
 - `HANG`: it stops the stuck backup, and Backblaze's service starts a new one.
 - `WEDGE`: it deletes the stale lock file.

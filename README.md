@@ -274,8 +274,9 @@ Docker's health status for the container shows the state of the backup itself. A
 | `HANG` | A backup is stuck on an upload that will never finish. |
 | `DOWN` | Backblaze's background service has stopped. The container restarts it within five minutes. |
 | `WEDGE` | A leftover lock file stops new backups from starting. This follows a crash, a restart in the middle of a backup, or running out of memory. |
+| `FROZEN` | Backblaze has [safety-frozen the backup](https://www.backblaze.com/computer-backup/docs/resolve-a-safety-freeze). You have to clear this yourself. |
 
-Set `ENABLE_WATCHDOG=true`, or use the switch on the Settings tab, to have the container repair these faults itself. It's off by default because it stops processes and deletes the lock file. The [troubleshooting guide](docs/troubleshooting.md#health-states) explains how each fault is recognised and repaired.
+Set `ENABLE_WATCHDOG=true`, or use the switch on the Settings tab, to have the container repair these faults itself, except `FROZEN`. It's off by default because it stops processes and deletes the lock file. The [troubleshooting guide](docs/troubleshooting.md#health-states) explains how each fault is recognised and repaired.
 
 ## Patched Wine
 

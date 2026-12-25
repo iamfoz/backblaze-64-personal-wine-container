@@ -173,6 +173,13 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- The Automatic recovery switch on the Settings tab now works in both directions without a restart.
+  A watchdog switched off there stayed off until the container restarted, even when it was switched
+  on again, and going back to following `ENABLE_WATCHDOG=false` left it running.
+- A safety freeze no longer delays the watchdog. It started the 30-minute wait between repairs, so a
+  stuck backup during a freeze waited that long. `FROZEN` is now listed with the other health
+  states. The watchdog also no longer stops at the first fault when `COOLDOWN_MIN` or `STALL_MIN` is
+  written with a leading zero, such as `08`.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

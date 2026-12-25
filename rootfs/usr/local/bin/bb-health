@@ -43,6 +43,8 @@
 #          only process age can corroborate it. It is a WEDGE rather than a
 #          HANG because there is nothing to kill, only a lock to remove.
 #
+#   FROZEN Backblaze has safety-frozen the backup. Only a person can clear it.
+#
 # Env: STALL_MIN (20), LOCK_AGE_MIN (245), LOCK_FAILS (5), LOCK_GRACE_MIN (2),
 #      SERVICE_GRACE_MIN (3).
 set -u
@@ -59,6 +61,7 @@ Displays one of:
   HANG         A backup pass is stuck on its chunk uploads.
   DOWN         The Backblaze service, bzserv, is not running.
   WEDGE        A stale four-hour lock is blocking every pass.
+  FROZEN       Backblaze has safety-frozen the backup.  You have to clear it.
 
 Exits with 0 for OK, otherwise 1.  Used by the container health check.
 EOF
@@ -224,8 +227,7 @@ fi
 # --- FROZEN: Backblaze has safety-frozen this backup --------------------------
 # The client records the freeze in status.json and nothing in this container
 # can clear it. It needs a person to act, so it shows as unhealthy in the
-# Docker tab. bb-watchdog matches only HANG and WEDGE, so this cannot start a
-# recovery.
+# Docker tab. bb-watchdog logs it once and does not act on it.
 if grep -q '"frozen"[[:space:]]*:[[:space:]]*true' "${BZ}/bzreports/status.json" 2>/dev/null; then
     echo "FROZEN Backblaze has safety-frozen this backup. See the Status tab, and the Backblaze page on resolving a safety freeze"
     exit 1
