@@ -64,6 +64,114 @@ if [ "$pfrom" != this ] && git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1; t
         || { echo "FAIL promoted: PATCHES_FROM=$pfrom is not a tag or commit in this repository"; FAILED=$((FAILED+1)); }
 fi
 
+# ---- what the workflow publishes ------------------------------------------------------
+# Its conditions are worked out here for each way a run can start, without a YAML
+# parser, which the runner may not have.
+cat > "$FX/workflow.py" <<'PY'
+import os, re, subprocess, sys
+root = sys.argv[1]
+text = open(root + "/.github/workflows/docker-publish.yml", encoding="utf-8").read()
+failed = 0
+
+
+def check(name, got, want):
+    global failed
+    print("%s workflow: %s%s" % (("PASS", name, "") if got == want else ("FAIL", name, " (got %r, want %r)" % (got, want))))
+    failed += got != want
+
+
+def job(name):
+    return re.search(r"^  %s:\n(.*?)(?=^  \w+:\n|\Z)" % name, text, re.M | re.S).group(1)
+
+
+def field(block, key, indent):
+    m = re.search(r"^ {%d}%s: (.*)$" % (indent, key), block, re.M)
+    return m.group(1) if m else None
+
+
+def value(expr, ctx):
+    """A workflow condition, as Python. Only the operators the file uses."""
+    if expr is None:
+        return True
+    e = re.sub(r"^\$\{\{(.*)\}\}$", r"\1", expr.strip())
+    e = re.sub(r"\btrue\b(?!')", "True", e.replace("&&", " and ").replace("||", " or "))
+    e = re.sub(r"\b(github|env)\.(\w+)", lambda m: repr(ctx.get(m.group(2), "")), e)
+    return eval(e.strip(), {"startsWith": str.startswith})
+
+
+def published(event, ref):
+    """The jobs that push an image, with '!' when the login does not go with it."""
+    ctx = {"event_name": event, "ref": ref, "run_id": "1"}
+    ctx["PUBLISH"] = str(value(field(text, "PUBLISH", 2) or "''", ctx)).lower()
+    out = []
+    for name in ("build", "beta", "patched"):
+        block = job(name)
+        if not value(field(block, "if", 4), ctx):
+            continue
+        steps = re.split(r"^      - ", block, flags=re.M)[1:]
+        login = [s for s in steps if "registry: ${{ env.REGISTRY }}" in s]
+        push = [s for s in steps if field(s, "push", 10)]
+        assert len(login) == len(push) == 1, name
+        pushes = bool(value(field(push[0], "if", 8), ctx) and value(field(push[0], "push", 10), ctx))
+        logs_in = bool(value(field(login[0], "if", 8), ctx))
+        if pushes or logs_in:
+            out.append(name + ("" if pushes == logs_in else "!"))
+    return " ".join(out)
+
+
+main, branch, tag = "refs/heads/main", "refs/heads/test/wine-12.0", "refs/tags/v10.2.2"
+for what, event, ref, want in (
+        ("a push to main", "push", main, "build"),
+        ("a release tag", "push", tag, "build patched"),
+        ("the weekly run", "schedule", main, "build beta"),
+        ("a run by hand on main", "workflow_dispatch", main, "build beta"),
+        ("a run by hand on a release tag", "workflow_dispatch", tag, "build beta patched"),
+        ("a run by hand on another branch", "workflow_dispatch", branch, ""),
+        ("a pull request", "pull_request", "refs/pull/1/merge", "")):
+    check("%s publishes from: %s" % (what, want or "nothing"), published(event, ref), want)
+
+check("only the jobs that publish may write packages",
+      (re.search(r"^permissions:\n((?:  .*\n)+)", text, re.M).group(1).split(),
+       ["packages: write" in job(n) for n in ("tests", "build", "beta", "patched")]),
+      (["contents:", "read"], [False, True, True, True]))
+check("one Ubuntu version failing does not cancel the other", "fail-fast: false" in job("build"), True)
+
+for name, want in (("beta", "ghcr.io/myorg/backblaze-personal-wine:beta"),
+                   ("patched", "ghcr.io/myorg/backblaze-personal-wine:latest-patched,ghcr.io/myorg/backblaze-personal-wine:v10.2.2-RC1-patched")):
+    step = re.search(r"^        id: tags\n        run: (.*?)(?=^      (?:- |#)|\Z)", job(name), re.M | re.S)
+    out = sys.argv[2]
+    open(out, "w").close()
+    if step:
+        run = step.group(1)
+        run = re.sub(r"^          ", "", run[2:] if run.startswith("|\n") else run, flags=re.M)
+        run = run.replace("${{ env.REGISTRY }}", "ghcr.io").replace("${{ env.IMAGE_NAME }}", "MyOrg/backblaze-personal-wine")
+        subprocess.run(["bash", "-c", run], check=True, env=dict(
+            os.environ, REGISTRY="ghcr.io", IMAGE_NAME="MyOrg/backblaze-personal-wine", GITHUB_REF="refs/tags/v10.2.2-RC1", GITHUB_OUTPUT=out))
+    check("%s: an owner with capitals still gets a tag Docker accepts" % name,
+          re.findall(r"^tags=(.*)$", open(out).read(), re.M), [want])
+
+# The packages are refreshed by a build argument, which has to be the same in the
+# build that is tested and the one that is pushed.
+for name in ("build", "beta", "patched"):
+    args = re.findall(r"^            APT_REFRESH=(.*)$", job(name), re.M)
+    check("%s: both builds refresh the packages, alike" % name, (len(args), len(set(args))), (2, 1))
+    check("%s: only on a run that publishes" % name,
+          [bool(args) and value(args[0], {"PUBLISH": p, "run_id": "7"}) for p in ("true", "false")], ["7", ""])
+for image in ("ubuntu24", "ubuntu26", "beta"):
+    lines = open("%s/Dockerfile.%s" % (root, image), encoding="utf-8").read()
+    installs = [r for r in re.findall(r"(?:^ARG \w+\n)?^RUN (?:.*\\\n)*.*$", lines, re.M) if "apt-get update" in r]
+    check("Dockerfile.%s: each package layer changes with it" % image,
+          [r.startswith("ARG APT_REFRESH\n") and "${APT_REFRESH" in r for r in installs], [True] * (2 if image == "ubuntu24" else 1))
+    builder = re.search(r"^FROM \S+ AS wine-builder\n(.*?)^FROM ", lines, re.M | re.S)
+    check("Dockerfile.%s: and it does not reach the Wine build" % image,
+          "APT_REFRESH" in (builder.group(1) if builder else "") + lines.split("FROM ")[0], False)
+sys.exit(1 if failed else 0)
+PY
+python3 "$FX/workflow.py" "$ROOT" "$FX/workflow.out" > "$FX/workflow.log" 2>&1; code=$?
+cat "$FX/workflow.log"
+FAILED=$((FAILED + $(grep -c '^FAIL' "$FX/workflow.log")))
+[ "$code" = 0 ] || grep -q '^FAIL' "$FX/workflow.log" || { echo "FAIL workflow: the check itself stopped"; FAILED=$((FAILED+1)); }
+
 rm -f "$MAN" "$STORE"
 is "WineHQ's Wine (no manifest): nothing resolved" "$(resolve WINE_SOCK_SEND_READY=1)" ""
 

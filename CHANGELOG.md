@@ -298,6 +298,10 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   `tests/test-switches.sh` blanked the record of the Wine version in use. When no temporary folder
   could be made, the shell suites carried on with paths starting at `/`. They now keep to their own
   folder, and stop if they can't make one.
+- Running the image build by hand on a branch other than `main` builds and tests it without
+  publishing. It used to replace `beta`, `ubuntu24` and `ubuntu26` with that branch.
+- Published images carry the current Ubuntu and WineHQ packages. The weekly and release builds used
+  to take them from a cache, so an image could be rebuilt every Monday with months-old packages.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

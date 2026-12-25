@@ -1,38 +1,37 @@
 # ============================================================================
-# Beta image. Ubuntu 26.04 with Wine built from source and the upload-speed
-# patch applied. Published as the :beta tag.
+# Beta image. Ubuntu 26.04 with Wine built from source and the patches in
+# patches/series applied. Published as the :beta tag.
 #
-# Stock Wine caps a single upload stream at roughly 140 KB/s for senders like
-# libcurl, which Backblaze's bztransmit uses. Wine reports a socket as
-# not writable while its send buffer still has room, so the sending loop waits
-# out a full timeout instead of sending. patches/wine-writability-fix.patch
-# reports writability from the kernel's send-accept condition, at both the
-# poll answer and the blocking-send gate, matching Windows semantics (verified
-# against Windows Server 2022 and 2025).
+# The first of them is the reason this image exists. Stock Wine caps a single
+# upload stream at roughly 140 KB/s for senders like libcurl, which Backblaze's
+# bztransmit uses. Wine reports a socket as not writable while its send buffer
+# still has room, so the sending loop waits out a full timeout instead of
+# sending. patches/wine-writability-fix.patch reports writability from the
+# kernel's send-accept condition, at both the poll answer and the blocking-send
+# gate, matching Windows semantics (verified against Windows Server 2022 and
+# 2025).
 #
 # The fix is filed as WineHQ bug 59893 and submitted upstream (MR !11272).
-# Once it ships in a Wine release this file can go and the stable images will
-# carry the fix.
+# The README's Patched Wine section says what the other patches do.
 #
 # This image is not the supported path. It carries a Wine build that has not
 # been through WineHQ review, and it tracks the newer LTS. Use the stable tags
 # unless upload speed is the reason you are here.
 #
 # Wine is licensed under the LGPL. This image contains a modified Wine built
-# from the public source at gitlab.winehq.org, with the patch in patches/ in
+# from the public source at gitlab.winehq.org, with the patches in patches/ in
 # this repository applied. Both are available at those locations.
 #
 # WINE_REF pins the Wine source. git apply fails loudly if the source has
 # moved, which is the signal to re-verify rather than ship a mispatched Wine.
-# The patch is the same artifact submitted upstream, applied verbatim.
 #
-# wine-11.19, skipping 11.18. 11.18's process-startup rework placed the first
-# thread data at a randomised high address that could take 0x140000000, where
-# bztransmit.exe (no relocations) must load, and the chunk child died with
-# "failed to create main module, status c0000018" (19 Sep 2026). 11.19 carries
-# 76159fce "Make sure that the first thread data is outside of the exe range".
-# 11.17 had a regression (bug 60298, fixed in 11.18) that hung processes
-# opening non-filesystem names. Before trusting 11.19 for stable, confirm a long
+# Two releases to avoid when bisecting. 11.17 had a regression (bug 60298, fixed
+# in 11.18) that hung processes opening non-filesystem names. 11.18's
+# process-startup rework placed the first thread data at a randomised high address
+# that could take 0x140000000, where bztransmit.exe (no relocations) must load,
+# and the chunk child died with "failed to create main module, status c0000018"
+# (19 Sep 2026). 11.19 and later carry 76159fce "Make sure that the first thread
+# data is outside of the exe range". After a move to a new Wine, confirm a long
 # pass shows no "failed to create main module" in docker logs.
 # ============================================================================
 ARG WINE_REF=wine-11.23
@@ -139,7 +138,13 @@ RUN set -eu; for b in wine wine64 wineserver wineboot winepath winecfg wineconso
 # The init_env scaffolding (and its later cleanup) mirrors the base image's
 # add-pkg helper, so font/ca-certificate postinst scripts succeed on this
 # otherwise minimal base.
-RUN mkdir -p /config/log /tmp/run && \
+
+# CI gives this a new value on every run that publishes, so that the packages below
+# are the current ones. Otherwise this layer comes from the build cache, and an
+# image rebuilt every week keeps the packages of whenever the cache was filled.
+ARG APT_REFRESH
+RUN echo "package refresh: ${APT_REFRESH:-none}" && \
+    mkdir -p /config/log /tmp/run && \
     /etc/cont-init.d/10-init-users.sh && \
     apt-get update && \
     apt-get install -y --no-install-recommends \
