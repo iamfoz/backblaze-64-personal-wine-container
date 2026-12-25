@@ -1057,7 +1057,7 @@ SETTINGS_HTML = """<!doctype html>
   <label for="exc-ends">Path ends with</label>
   <div class="row"><input type="text" id="exc-ends" placeholder="\\thumbs.db" style="width:22em"></div>
   <label for="exc-c1">Path contains</label>
-  <div class="row"><input type="text" id="exc-c1" placeholder="\\cache\\" style="width:22em"> <span class="dim">and also</span> <input type="text" id="exc-c2" style="width:14em"></div>
+  <div class="row"><input type="text" id="exc-c1" placeholder="\\cache\\" style="width:22em"> <span class="dim">and also</span> <input type="text" id="exc-c2" aria-label="Path also contains" style="width:14em"></div>
   <label for="exc-not">Path does not contain</label>
   <div class="row"><input type="text" id="exc-not" style="width:22em"></div>
   <div class="row" style="margin-top:12px"><button id="exc-save">Add rule</button> <button id="exc-cancel" hidden>Cancel</button><span class="dim" id="exc-msg"></span></div>
