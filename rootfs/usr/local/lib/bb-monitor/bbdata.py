@@ -17,7 +17,7 @@ Imported by path rather than installed as a package, since both callers live in
     sys.path.insert(0, "/usr/local/lib/bb-monitor")
     import bbdata
 """
-import calendar, html, ipaddress, itertools, json, os, re, socket, struct, time
+import calendar, html, ipaddress, itertools, json, os, re, socket, struct, time, zlib
 from collections import deque
 
 import bbquiet
@@ -1907,6 +1907,7 @@ def gather(prev):
     o["inherit"] = inherit()
     o["milestones"] = milestones(bt)
     o["progress_history"] = progress_history(data=bt)
+    o["uploaded"] = uploaded(ts)
     o["files"] = files
 
     # A push has ended when its slot is empty, carries another push, or carries
@@ -2133,6 +2134,256 @@ def progress_history(record=True, data=None):
     if not hist:
         return None
     return [{"day": d, "pct": hist[d]} for d in sorted(hist)]
+
+
+# ---- uploaded per day --------------------------------------------------------------
+# Counted from the transmit logs. When a push ends well the client writes
+# "Leaving bztrans_thread_push - very successful ... elapsedSec=9,
+# numBytes=10485760 bytes ..., kBitsPerSec=9320", with the size beside the time
+# it took and the rate, so numBytes is what that push carried. A push that
+# failed is not counted. Nor is a file the datacentre already held, because no
+# push runs for it: the client checks it and its transmission report says
+# "dedup - 0 bytes". The change in the "done" total has those files in it, and
+# changes to the selection as well. The report also has a row per request, but
+# only its dedup rows have been seen here, so its sizes are not used.
+#
+# There is a log for each day of the month and the same file is used again a
+# month later. They can run to hundreds of megabytes, so each is read on from
+# where the last poll stopped. The offsets and the totals they account for are
+# written together in one file, so a restart reads on from the last save and
+# counts every push once. Only bb-monitor-web follows the logs and writes the
+# file (UPLOADS_OWNER). bb-monitor shows what it says.
+UPLOADS = "/config/.bb-uploads"
+UPLOADS_OWNER = False
+UPLOADS_KEEP = 8             # local days kept in the file, one more than is shown
+UPLOADS_SHOWN = 7
+UPLOADS_CHUNK = 4 << 20      # bytes of log read in one poll, over all the logs
+UPLOADS_SAVE = 60            # seconds between saves while something changes
+UPLOADS_BEAT = 300           # and while nothing does, so a reader can tell it is live
+UPLOADS_STALE = 900          # a file older than this says nothing about now
+UPLOADS_GONE = 31            # logs no longer in the folder whose offsets are kept
+_HEAD = 1024                 # bytes that tell one month's log from the next
+_PUSH = b"Leaving bztrans_thread_push"
+_MINUTE = re.compile(rb"^\d{4}-\d\d-\d\d \d\d:\d\d", re.M)
+_NUMBYTES = re.compile(rb"numBytes=(\d{1,12}) bytes")
+
+
+def _new_uploads():
+    return {"days": {}, "logs": {}, "last": None, "from": None, "behind": False,
+            "sizes": {}, "saved": 0, "dirty": False, "loaded": False}
+
+
+_uploads = _new_uploads()
+
+
+def _local_day(epoch):
+    return time.strftime("%Y%m%d", time.localtime(epoch))
+
+
+def _days_back(now, n):
+    """The local days up to today, oldest first. Taken from noon, because a day is
+    23 or 25 hours long twice a year."""
+    t = time.localtime(now)
+    return [_local_day(time.mktime((t.tm_year, t.tm_mon, t.tm_mday - i, 12, 0, 0, 0, 0, -1)))
+            for i in range(n - 1, -1, -1)]
+
+
+def _utc_stamp(raw):
+    """Epoch of b"2026-09-09 12:00:06", or of the same without the seconds."""
+    try:
+        return calendar.timegm((int(raw[0:4]), int(raw[5:7]), int(raw[8:10]),
+                                int(raw[11:13]), int(raw[14:16]), int(raw[17:19] or 0), 0, 0, 0))
+    except (ValueError, OverflowError):
+        return None
+
+
+def _uploads_file():
+    """The saved record, or None. A file cut short or edited by hand counts as
+    none, and the logs are then read again."""
+    try:
+        d = json.loads(read(UPLOADS) or "{}")
+        return {"days": {str(k): int(v) for k, v in d["days"].items() if len(k) == 8 and k.isdigit()},
+                # An older record does not say when each log was last written to.
+                "logs": {str(k): [int(x) for x in (v[0], v[1], v[2], v[3] if len(v) > 3 else d["at"])]
+                         for k, v in d["logs"].items()},
+                "last": int(d["last"]) if d.get("last") else None,
+                "from": int(d["from"]) if d.get("from") else None,
+                "behind": bool(d.get("behind")), "saved": int(d["at"])}
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError):
+        return None
+
+
+def _uploads_save(now):
+    u = _uploads
+    wait = UPLOADS_SAVE if u["dirty"] else UPLOADS_BEAT
+    if 0 <= now - u["saved"] < wait:
+        return
+    # Taken as saved even when the disk is full, so that is tried once a minute.
+    u["saved"], u["dirty"] = int(now), False
+    _write_whole(UPLOADS, json.dumps({"at": int(now), "days": u["days"], "logs": u["logs"],
+                                      "last": u["last"], "from": u["from"], "behind": u["behind"]}))
+
+
+def _count_pushes(data, now):
+    """Add whole log lines to the day totals."""
+    u = _uploads
+    oldest = _days_back(now, UPLOADS_KEEP)[0]
+    # Any line at all shows that the client was running that day, which is the
+    # difference between a day with nothing uploaded and a day with no reading.
+    for raw in set(_MINUTE.findall(data)):
+        at = _utc_stamp(raw)
+        if at is None or at > now + 86400:
+            continue
+        if u["from"] is None or at < u["from"]:
+            u["from"] = at
+        if _local_day(at) >= oldest:
+            u["days"].setdefault(_local_day(at), 0)
+    pos = data.find(_PUSH)
+    while pos >= 0:
+        end = data.find(b"\n", pos)
+        line = data[data.rfind(b"\n", 0, pos) + 1:end if end >= 0 else len(data)]
+        at = _utc_stamp(line[:19]) if _MINUTE.match(line) else None
+        if at is not None and at <= now + 86400 and b"very successful" in line:
+            m = _NUMBYTES.search(line)
+            if m and _local_day(at) >= oldest:
+                u["days"][_local_day(at)] += int(m.group(1))
+            # A push counts as an upload whatever its size, even if none is given.
+            if at <= now + 60 and at > (u["last"] or 0):
+                u["last"] = at
+        pos = data.find(_PUSH, end) if end >= 0 else -1
+
+
+def _follow_log(name, size, room, now):
+    """Read one log on from its offset, up to `room` bytes. Returns the bytes
+    read, or None when the log cannot be read."""
+    logs = _uploads["logs"]
+    try:
+        with open(os.path.join(LOGDIR, name), "rb") as fh:
+            head, mtime = fh.read(_HEAD), int(os.fstat(fh.fileno()).st_mtime)
+            at, hlen, crc, seen = logs.get(name, (0, 0, 0, 0))
+            # Used again since when it does not begin as it did. One that does,
+            # and is shorter than what was read, lost its end in a power cut:
+            # those lines are counted, so only what comes next is new. A log now
+            # shorter than its fingerprint cannot match, and is far more often a
+            # month's new log than a cut one, so it is read from its start. That
+            # counts at most _HEAD bytes of lines twice.
+            at = min(at, size) if zlib.crc32(head[:hlen]) == crc else 0
+            fh.seek(at)
+            data = fh.read(min(room, max(0, size - at)))
+    except OSError:
+        return None
+    # The client may be half way through its last line, which waits for the rest.
+    # A line longer than a whole read would wait for ever, so that is passed over.
+    whole = data.rfind(b"\n") + 1
+    if not whole and len(data) >= UPLOADS_CHUNK:
+        whole = len(data)
+    _count_pushes(data[:whole], now)
+    logs[name] = [at + whole, len(head), zlib.crc32(head), max(seen, mtime)]
+    return len(data)
+
+
+def _forget_logs(names):
+    """Drop what is known of the logs that are not in `names`. An offset stays
+    while a day its log was written on is in the totals: a log can be missing for
+    one poll, and would be counted twice when it came back."""
+    u = _uploads
+    for f in [f for f in u["sizes"] if f not in names]:
+        del u["sizes"][f]
+    oldest = min(u["days"], default="99999999")
+    gone = sorted(((e[3], f) for f, e in u["logs"].items() if f not in names), reverse=True)
+    for i, (seen, f) in enumerate(gone):
+        if i >= UPLOADS_GONE or _local_day(seen) < oldest:
+            del u["logs"][f]
+
+
+def _drop_future(now):
+    """Forget what was dated by a clock that was ahead and has been put right. No
+    new push could be later than such a `last`, and such days push out real ones."""
+    u, tomorrow = _uploads, _local_day(now + 86400)
+    if u["last"] and u["last"] > now + 60:
+        u["last"] = None
+    if u["from"] and u["from"] > now + 60:
+        u["from"] = None
+    for day in [d for d in u["days"] if d > tomorrow]:
+        del u["days"][day]
+    for entry in u["logs"].values():
+        entry[3] = min(entry[3], int(now))
+
+
+def _follow_logs(now):
+    """Bring the totals up to date from the logs."""
+    u = _uploads
+    if not u["loaded"]:
+        u.update(_uploads_file() or {}, loaded=True)
+    # A log not written to since the oldest day began has nothing for these days.
+    t = time.strptime(_days_back(now, UPLOADS_KEEP)[0], "%Y%m%d")
+    since = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
+    _drop_future(now)
+    found = []
+    try:
+        for f in os.listdir(LOGDIR):
+            if f.endswith(".log"):
+                st = os.stat(os.path.join(LOGDIR, f))
+                if st.st_mtime >= since:
+                    found.append((st.st_mtime_ns, st.st_size, f))
+                elif u["from"] is None or st.st_mtime < u["from"]:
+                    u["from"] = int(st.st_mtime)      # it still shows how far back the logs go
+    except OSError:
+        return
+    room, behind = UPLOADS_CHUNK, False
+    # Newest first, so today is right soonest while a week of logs is read in.
+    for mtime, size, f in sorted(found, reverse=True):
+        if u["sizes"].get(f) == (mtime, size):
+            continue
+        if room <= 0:
+            behind = True
+            break
+        before = list(u["logs"].get(f, ()))
+        got = _follow_log(f, size, room, now)
+        if got is None:
+            behind = True
+            continue
+        u["dirty"] = u["dirty"] or u["logs"][f] != before
+        room -= got
+        if room > 0:
+            u["sizes"][f] = (mtime, size)
+        else:
+            behind = True
+    u["behind"] = behind
+    for day in sorted(u["days"])[:-UPLOADS_KEEP]:
+        del u["days"][day]
+    _forget_logs({f for _, _, f in found})
+
+
+def uploaded(now=None):
+    """What was uploaded on each of the last seven local days, or None before
+    any log has been read: {days: [{day, bytes, partial}], today_bytes,
+    yesterday_bytes, total_bytes, average_bytes, average_days, last_at,
+    catching_up}. `bytes` is None for a day the logs have no line for."""
+    now = now if now is not None else time.time()
+    if UPLOADS_OWNER:
+        _follow_logs(now)
+        _uploads_save(now)
+        u = _uploads
+    else:
+        u = _uploads_file()
+        if not u or now - u["saved"] > UPLOADS_STALE:
+            return None
+    if u["from"] is None:
+        return None
+    first = _local_day(u["from"])
+    # A few minutes at the start of a day are the gap between two lines.
+    late = _local_day(u["from"] - 600) == first
+    days = [{"day": d, "bytes": u["days"].get(d),
+             "partial": d in u["days"] and (u["behind"] or (late and d == first))}
+            for d in _days_back(now, UPLOADS_SHOWN)]
+    seen = [r["bytes"] for r in days if r["bytes"] is not None]
+    # Today is not over and a day partly seen is short, so neither is averaged.
+    whole = [r["bytes"] for r in days[:-1] if r["bytes"] is not None and not r["partial"]]
+    return {"days": days, "today_bytes": days[-1]["bytes"], "yesterday_bytes": days[-2]["bytes"],
+            "total_bytes": sum(seen) if seen else None,
+            "average_bytes": sum(whole) // len(whole) if whole else None, "average_days": len(whole),
+            "last_at": u["last"], "catching_up": u["behind"]}
 
 
 # ---- per-drive progress ----------------------------------------------------------

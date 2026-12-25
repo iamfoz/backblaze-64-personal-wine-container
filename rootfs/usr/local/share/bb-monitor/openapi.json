@@ -736,6 +736,81 @@
             },
             "description": "The client's most recent recorded day, or null before it has recorded one"
           },
+          "uploaded": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Data sent to Backblaze on each of the last seven local days, from the client's transmit logs, or null before a log has been read",
+            "properties": {
+              "days": {
+                "type": "array",
+                "description": "Seven days, oldest first, ending today",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "day": {
+                      "type": "string",
+                      "description": "YYYYMMDD in the container's time zone"
+                    },
+                    "bytes": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ],
+                      "description": "Bytes sent. Null when the logs have no line for that day, which is not the same as zero"
+                    },
+                    "partial": {
+                      "type": "boolean",
+                      "description": "True when the logs begin part way through the day, or are still being read"
+                    }
+                  }
+                }
+              },
+              "today_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Bytes sent since local midnight"
+              },
+              "yesterday_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "total_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "The seven days together"
+              },
+              "average_bytes": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "Daily average over the whole days before today. Partial days and days with no reading are left out"
+              },
+              "average_days": {
+                "type": "integer",
+                "description": "How many days the average covers"
+              },
+              "last_at": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "description": "When a push last finished, epoch seconds"
+              },
+              "catching_up": {
+                "type": "boolean",
+                "description": "True while logs from before the monitor started are still being read"
+              }
+            }
+          },
           "upload_history": {
             "type": [
               "array",

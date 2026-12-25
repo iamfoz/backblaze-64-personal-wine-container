@@ -3104,6 +3104,9 @@ def _full_payload():
          "upload_success": bbdata.upload_success_today(), "upload_history": bbdata.upload_history(),
          "completion": bbdata.completion(bt), "milestones": bbdata.milestones(bt),
          "progress_history": bbdata.progress_history(record=False), "composition": bbdata.composition(),
+         "uploaded": {"days": [{"day": "20261001", "bytes": None, "partial": False}, {"day": "20261002", "bytes": 5, "partial": True}],
+                      "today_bytes": 5, "yesterday_bytes": 0, "total_bytes": 5, "average_bytes": 0, "average_days": 1,
+                      "last_at": _now_s, "catching_up": False},
          "per_volume": bbdata.per_volume(), "remaining_shape": bbdata.remaining_shape(bt),
          "backing_up_since": bbdata.backing_up_since(), "eta_trend": bbdata._eta_trend(bt),
          "files": [("film.mkv", 10485760, 99999999, 12.34, (2, 10)), ("a.txt", 5, 0, 1, None)],
@@ -4150,6 +4153,225 @@ if shutil.which("node"):
        "pressing it shows the answer, and it cannot be pressed twice in a row")
     ok(_js(bbweb.TOOLS_HTML, ["askInstaller"], _press % "bad(new Error('No.'))") == ["manage/installer", "No.", False],
        "a refusal is shown, and the button works again")
+# ---- uploaded per day ----------------------------------------------------------------
+# Data sent by local day, followed through logs that are too long to read again
+# on every poll and are used again a month later.
+_UP = os.path.join(FIX, "uploads")
+_UPLOG = os.path.join(_UP, "bztransmit")
+os.makedirs(_UPLOG)
+_up_kept = {n: getattr(bbdata, n) for n in ("LOGDIR", "UPLOADS", "UPLOADS_OWNER", "UPLOADS_CHUNK", "_uploads", "_write_whole")}
+_tz_kept = os.environ.get("TZ")
+_UP_NOW = calendar.timegm((2026, 9, 9, 12, 0, 0, 0, 0, 0))
+
+
+def _upstamp(at):
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(at))
+
+
+def _upline(at, size, how="very successful first_attempt"):
+    return ("%s - Leaving bztrans_thread_push - %s, which_threadStr=03 elapsedSec=2, "
+            "numBytes=%d bytes (1 MBytes), kBitsPerSec=1000\n" % (_upstamp(at), how, size))
+
+
+def _uplog(day, text, at, mode="w"):
+    """Write to the log for that day of the month, last changed at `at`."""
+    p = os.path.join(_UPLOG, "bztransmit%02d.log" % day)
+    with open(p, mode, newline="") as fh:
+        fh.write(text)
+    os.utime(p, (at, at))
+
+
+def _uprestart():
+    bbdata._uploads = bbdata._new_uploads()
+
+
+def _upwipe(zone="UTC"):
+    shutil.rmtree(_UPLOG)
+    os.makedirs(_UPLOG)
+    if os.path.exists(bbdata.UPLOADS):
+        os.unlink(bbdata.UPLOADS)
+    os.environ["TZ"] = zone
+    time.tzset()
+    _uprestart()
+
+
+def _updays(got):
+    return [(r["day"][6:], r["bytes"], r["partial"]) for r in got["days"]]
+
+
+try:
+    bbdata.LOGDIR, bbdata.UPLOADS, bbdata.UPLOADS_OWNER = _UPLOG, os.path.join(_UP, "record"), True
+    _upwipe()
+    ok(bbdata.uploaded(_UP_NOW) is None, "no log is no reading")
+    _d8 = _UP_NOW - 86400
+    _uplog(6, _upstamp(_d8 - 2 * 86400) + " - pass started\n" + _upline(_d8 - 2 * 86400, 500), _d8 - 2 * 86400)
+    _uplog(8, _upstamp(_d8) + " - nothing to do\n", _d8)
+    _uplog(9, _upline(_UP_NOW - 60, 1000) + _upline(_UP_NOW - 50, 7000, "failed, will retry") + _upline(_UP_NOW - 40, 30), _UP_NOW)
+    _got = bbdata.uploaded(_UP_NOW)
+    ok(_updays(_got)[-4:] == [("06", 500, True), ("07", None, False), ("08", 0, False), ("09", 1030, False)],
+       "each day's pushes, a failed one left out, no reading apart from nothing sent, the first day in part: %r" % _updays(_got))
+    ok(_got["total_bytes"] == 1530 and (_got["average_bytes"], _got["average_days"]) == (0, 1),
+       "the average is over whole days before today")
+    ok(_got["last_at"] == _UP_NOW - 40, "the last push is given")
+    # A restart between two saves reads on from the save, neither losing nor repeating.
+    _uplog(9, _upline(_UP_NOW + 2, 100), _UP_NOW + 2, "a")
+    bbdata._uploads["saved"] = 0
+    ok(bbdata.uploaded(_UP_NOW + 2)["today_bytes"] == 1130 and bbdata._uploads_file()["days"]["20260909"] == 1130,
+       "a new line is added, and saved")
+    _uplog(9, _upline(_UP_NOW + 3, 0), _UP_NOW + 3, "a")
+    bbdata.uploaded(_UP_NOW + 3)                      # read, and lost with the process before a save
+    _uprestart()
+    _uplog(9, _upline(_UP_NOW + 4, 100), _UP_NOW + 4, "a")
+    ok(bbdata.uploaded(_UP_NOW + 4)["today_bytes"] == 1230, "and counted once after a restart that came before a save")
+    _uprestart()
+    ok(bbdata.uploaded(_UP_NOW + 4)["today_bytes"] == 1230, "and after one more")
+    _half = _upline(_UP_NOW + 5, 4)
+    _uplog(9, _half[:60], _UP_NOW + 5, "a")
+    _mid = bbdata.uploaded(_UP_NOW + 5)["today_bytes"]
+    _uplog(9, _half[60:], _UP_NOW + 6, "a")
+    ok((_mid, bbdata.uploaded(_UP_NOW + 6)["today_bytes"]) == (1230, 1234), "a line half written waits for its other half")
+    # The other monitor, open at the same time, only reads the record.
+    bbdata._uploads["saved"] = 0
+    bbdata.uploaded(_UP_NOW + 8)
+    _owner, bbdata.UPLOADS_OWNER = bbdata._uploads, False
+    _stamp = os.stat(bbdata.UPLOADS).st_mtime_ns
+    ok(bbdata.uploaded(_UP_NOW + 9)["today_bytes"] == 1234 and os.stat(bbdata.UPLOADS).st_mtime_ns == _stamp
+       and bbdata._uploads is _owner, "bb-monitor shows the same figure and writes nothing")
+    ok(bbdata.uploaded(_UP_NOW + 9 + bbdata.UPLOADS_STALE) is None, "and shows none from a record nobody keeps up")
+    bbdata.UPLOADS_OWNER = True
+    _saves = []
+    bbdata._write_whole = lambda path, text: _saves.append(path)
+    for _i in range(60):
+        _uplog(9, _upline(_UP_NOW + 10 + _i, 1), _UP_NOW + 10 + _i, "a")
+        bbdata.uploaded(_UP_NOW + 10 + _i)
+    bbdata._write_whole = _up_kept["_write_whole"]
+    ok(len(_saves) == 1, "a busy minute writes the record once: %d" % len(_saves))
+    ok(os.path.getsize(bbdata.UPLOADS) < 4096, "and it is small")
+
+    # The same file name a month later, longer than it was.
+    _month = _UP_NOW + 30 * 86400
+    _uplog(9, _upline(_month, 5) + (_upstamp(_month) + " - other line\n") * 500, _month)
+    _was = bbdata._uploads["logs"].get("bztransmit09.log")
+    _uprestart()
+    _got = bbdata.uploaded(_month)
+    ok(_got["today_bytes"] == 5 and _was[0] < os.path.getsize(_UPLOG + "/bztransmit09.log"),
+       "a log used again is read from its start, though it is past the old offset: %r" % _got["today_bytes"])
+    _uplog(9, _upline(_month + 1, 9), _month + 1)
+    ok(bbdata.uploaded(_month + 1)["today_bytes"] == 14, "and so is one that got shorter")
+
+    # Shorter, but it begins as it did: a power cut took its end.
+    _upwipe()
+    _uplog(9, "".join(_upline(_UP_NOW - 100 + _i, 1) for _i in range(20)), _UP_NOW)
+    bbdata.uploaded(_UP_NOW)
+    os.truncate(_UPLOG + "/bztransmit09.log", os.path.getsize(_UPLOG + "/bztransmit09.log") - 200)
+    ok(bbdata.uploaded(_UP_NOW + 2)["today_bytes"] == 20, "a log that lost its end is not counted again")
+    _uplog(9, _upline(_UP_NOW + 4, 100), _UP_NOW + 4, "a")
+    ok(bbdata.uploaded(_UP_NOW + 4)["today_bytes"] == 120, "and what is added to it is")
+    _uplog(9, _upline(_UP_NOW + 6, 7), _UP_NOW + 6)
+    ok(bbdata.uploaded(_UP_NOW + 6)["today_bytes"] == 127, "one shorter than its fingerprint is a new log")
+
+    # A log that is not there for a while, with a restart in between, and a record
+    # saved before the time of each log was in it.
+    _upwipe()
+    _uplog(8, _upline(_d8, 40), _d8)
+    _uplog(9, _upline(_UP_NOW, 100), _UP_NOW)
+    bbdata.uploaded(_UP_NOW)
+    _gone = _UPLOG + "/bztransmit09.log"
+    for _i, _old in ((2, False), (4, True)):
+        os.rename(_gone, _gone + ".away")
+        bbdata._uploads["saved"] = 0
+        bbdata.uploaded(_UP_NOW + _i)
+        if _old:
+            with open(bbdata.UPLOADS) as fh:
+                _rec = json.load(fh)
+            _rec["logs"] = {_k: _v[:3] for _k, _v in _rec["logs"].items()}
+            with open(bbdata.UPLOADS, "w") as fh:
+                json.dump(_rec, fh)
+        _uprestart()
+        bbdata.uploaded(_UP_NOW + _i)
+        os.rename(_gone + ".away", _gone)
+        ok(bbdata.uploaded(_UP_NOW + _i + 1)["today_bytes"] == 100,
+           "a log missing for a while is counted once%s" % (", from an older record too" if _old else ""))
+    shutil.rmtree(_UPLOG)
+    os.makedirs(_UPLOG)
+    bbdata._uploads["logs"].update({"x%02d.log" % _i: [1, 1, 1, _UP_NOW - _i] for _i in range(50)})
+    bbdata.uploaded(_UP_NOW + 6)
+    ok(len(bbdata._uploads["logs"]) == bbdata.UPLOADS_GONE and "x49.log" not in bbdata._uploads["logs"],
+       "only so many missing logs are kept, the newest")
+    for _i in range(1, 9):
+        _uplog(9 + _i, _upline(_UP_NOW + _i * 86400, 1), _UP_NOW + _i * 86400)
+        bbdata.uploaded(_UP_NOW + _i * 86400)
+    ok(sorted(bbdata._uploads["logs"]) == ["bztransmit%d.log" % _i for _i in range(10, 18)],
+       "and none once its days have left the record: %r" % sorted(bbdata._uploads["logs"]))
+
+    # A clock that was ten days ahead, and is put right.
+    _upwipe()
+    _uplog(9, _upline(_UP_NOW - 60, 100), _UP_NOW)
+    bbdata.uploaded(_UP_NOW)
+    _ahead = _UP_NOW + 10 * 86400
+    for _i in range(3):
+        _uplog(19 + _i, _upline(_ahead + _i * 86400, 5), _ahead + _i * 86400)
+        bbdata.uploaded(_ahead + _i * 86400)
+    _got = bbdata.uploaded(_UP_NOW + 60)
+    ok((_got["last_at"], _got["today_bytes"], sorted(bbdata._uploads["days"])) == (None, 100, ["20260909"]),
+       "a push and days in the future are dropped, and real days stay: %r" % _got)
+    ok(max(_e[3] for _e in bbdata._uploads["logs"].values()) <= _UP_NOW + 60, "and no log is dated in the future")
+    _uplog(9, _upline(_UP_NOW + 90, 7), _UP_NOW + 90, "a")
+    _got = bbdata.uploaded(_UP_NOW + 90)
+    ok((_got["last_at"], _got["today_bytes"]) == (_UP_NOW + 90, 107), "the next push is the last one again: %r" % _got)
+    _upwipe()
+    _uplog(19, _upline(_ahead, 5), _ahead)
+    bbdata.uploaded(_ahead)
+    ok(bbdata.uploaded(_UP_NOW) is None, "a record that began in the future is no reading")
+    _uplog(9, _upline(_UP_NOW + 2, 7), _UP_NOW + 2)
+    ok(_updays(bbdata.uploaded(_UP_NOW + 2))[-1] == ("09", 7, True), "and begins again with the next line")
+
+    # Stamps are UTC and days are local, in a zone either side of it.
+    for _zone, _want in (("XXX-05:30", [("08", 1, True), ("09", 2, False)]), ("XXX+07", [("08", 3, True), ("09", None, False)])):
+        _upwipe(_zone)
+        _uplog(8, _upline(calendar.timegm((2026, 9, 8, 18, 0, 0)), 1) + _upline(calendar.timegm((2026, 9, 8, 18, 45, 0)), 2),
+               calendar.timegm((2026, 9, 8, 18, 45, 0)))
+        _got = _updays(bbdata.uploaded(_UP_NOW))[-2:]
+        ok(_got == _want, "a push belongs to the local day, zone %s: %r" % (_zone, _got))
+
+    # A long log is read a piece at a time.
+    _upwipe()
+    bbdata.UPLOADS_CHUNK = 4096
+    _uplog(9, "x" * 9000 + "\n" + "".join(_upline(_UP_NOW - 200 + _i, 1) for _i in range(100)), _UP_NOW)
+    _read, _size = [], os.path.getsize(_UPLOG + "/bztransmit09.log")
+    while len(_read) < 20 and (not _read or bbdata._uploads["behind"]):
+        _got = bbdata.uploaded(_UP_NOW)
+        _read.append(bbdata._uploads["logs"]["bztransmit09.log"][0])
+        if len(_read) == 5:
+            ok(_got["catching_up"] and _got["days"][-1]["partial"], "a day still being read is marked as partly seen")
+    ok(max(b - a for a, b in zip([0] + _read, _read)) <= 4096 and _read[-1] == _size,
+       "no poll reads more than its share, and a line longer than that does not stop it: %r" % _read[:3])
+    ok(bbdata.uploaded(_UP_NOW)["today_bytes"] == 100 and not bbdata.uploaded(_UP_NOW)["catching_up"], "and all of it is counted")
+    for _bad in ("", "{", "[]", '{"days": {"20260909": "x"}}', '{"at": 1, "days": [], "logs": {}}'):
+        with open(bbdata.UPLOADS, "w") as fh:
+            fh.write(_bad)
+        ok(bbdata._uploads_file() is None, "a spoiled record is read as none: %r" % _bad)
+
+    _u = {"days": [{"day": "202609%02d" % (3 + i), "bytes": None if i == 2 else i << 30, "partial": i == 1} for i in range(7)],
+          "total_bytes": 19 << 30, "average_bytes": 3 << 30, "average_days": 4, "catching_up": False}
+    _words = bbweb.uploaded_words(_u)
+    ok([r["label"] for r in _words["days"][:3]] == ["Today", "Yesterday", "Mon 07 Sep"], "the pages name the days, newest first")
+    if shutil.which("node"):
+        _html = _js(bbweb.INDEX_HTML, ["esc", "sentHtml"], "return sentHtml(%s);" % json.dumps(_words))
+        ok("Uploaded: 6.0 GB today, 5.0 GB yesterday, 19.0 GB in 7 days" in _html and "Sat 05 Sep: no reading" in _html
+           and "Fri 04 Sep: 1.0 GB (partly seen)" in _html, "the Monitor shows them: %s" % _html)
+        _html = _js(bbweb.STATUS_HTML, ["esc", "renderUploaded"],
+                    "var el = {}; var document = {getElementById: function(){ return el; }}; "
+                    "eval(renderUploaded.toString() + ';renderUploaded(%s)'); return el.innerHTML;" % json.dumps(_words))
+        ok("no reading" in _html and "3.0 GB, over the 4 whole days" in _html, "and the Status tab: %s" % _html)
+finally:
+    for _n, _v in _up_kept.items():
+        setattr(bbdata, _n, _v)
+    if _tz_kept is None:
+        os.environ.pop("TZ", None)
+    else:
+        os.environ["TZ"] = _tz_kept
+    time.tzset()
 
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))

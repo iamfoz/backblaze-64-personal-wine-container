@@ -189,6 +189,10 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   Monitor, Status or Tools tab brings it back without a restart of the container. It does nothing to
   a client that is signed in. While the first download waits to be tried again, **Try the download
   now** starts it straight away.
+- The Status and Monitor tabs and `bb-monitor` show how much was uploaded today and yesterday, with
+  a daily average. The Status tab lists the last seven days. The figure is what was sent to
+  Backblaze, counted from the client's transmit logs. A day with no reading says so. The API has it
+  as `uploaded`, and the metrics have the bytes uploaded today.
 
 ### Fixed
 

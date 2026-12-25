@@ -169,7 +169,7 @@ docker exec -it Backblaze64 bb-monitor
 
 ### Status
 
-The Status tab lists what needs your attention, from Backblaze's own records. It shows warnings, your licence, which drives are set to back up, the last 24 hours, and any files Backblaze has given up on.
+The Status tab lists what needs your attention, from Backblaze's own records. It shows warnings, your licence, which drives are set to back up, how much was uploaded on each of the last seven days, the last 24 hours, and any files Backblaze has given up on.
 
 <p><img src="docs/images/status.png" width="700" alt="The Status tab, with the state of the backup client, a list of events from the last 24 hours and the skipped files"></p>
 

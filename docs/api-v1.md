@@ -226,7 +226,7 @@ support thread. No file names.
 Requires `read`. The numbers in the status payload in Prometheus text format, as gauges
 with a `bb64_` prefix: rate, threads, pause, progress, ETA, scan, memory, swap, RTT,
 skipped files, each health warning as `bb64_health_warning{kind="..."}`, today's uploads
-and retries, compression saved, days since a completed pass. The kinds are the ones that
+and retries, bytes uploaded today, compression saved, days since a completed pass. The kinds are the ones that
 [`health`](#health) lists.
 
 `bb64_health_warning` reads 1 only while the warning is raised and has not been dismissed:
@@ -666,6 +666,31 @@ has recorded anything. Each entry:
 | `day` | string, null | `YYYYMMDD`. Can be `null` if the client's record carried no date that the container recognises. The order still holds. |
 | `success` | int | Uploads completed that day. |
 | `retried` | int | Attempts turned away and retried. See `uploads_today`. |
+
+### `uploaded`
+
+How much data was sent to Backblaze on each of the last seven days, or `null` before a log has
+been read. The container counts it from the client's transmit logs, one line per finished push.
+It is not the change in `backup.done_bytes`, which also moves when Backblaze already held a file
+or the selection changes.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `days` | array | Seven entries, oldest first, ending today. |
+| `today_bytes`, `yesterday_bytes` | int, null | The last two entries of `days`. |
+| `total_bytes` | int, null | The seven days together. |
+| `average_bytes` | int, null | Daily average over the whole days before today. Partial days and days with no reading are left out. |
+| `average_days` | int | How many days the average covers. |
+| `last_at` | int, null | When a push last finished, epoch seconds. |
+| `catching_up` | bool | `true` while older logs are still being read. The figures rise until it is `false`. |
+
+Each entry of `days`:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `day` | string | `YYYYMMDD` in the container's time zone. |
+| `bytes` | int, null | Bytes sent. `null` means that the logs have no line for that day. Zero means that the client ran and sent nothing. |
+| `partial` | bool | `true` when the logs begin part way through the day, or are still being read. |
 
 ### `completion`
 

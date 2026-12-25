@@ -398,6 +398,7 @@ def snapshot_to_json(d):
         "inherit": d.get("inherit"),
         "milestones": d.get("milestones"),
         "progress_history": d.get("progress_history"),
+        "uploaded": uploaded_words(d.get("uploaded")),
         "compress_saved": human(d["compress_saved"]) if d.get("compress_saved") else None,
         # Which drive is holding the backup up, and how big what is left is
         # against what has gone. Both come from files already read.
@@ -436,6 +437,22 @@ def snapshot_to_json(d):
         "about": ABOUT,
     }
 
+
+
+def uploaded_words(u):
+    """The uploads by day as the pages show them, newest first, or None."""
+    if not u:
+        return None
+
+    def size(n):
+        return human(n) if n is not None else None
+    rows = []
+    for i, r in enumerate(reversed(u["days"])):
+        label = ("Today", "Yesterday")[i] if i < 2 else \
+            time.strftime("%a %d %b", time.strptime(r["day"], "%Y%m%d"))
+        rows.append({"label": label, "size_str": size(r["bytes"]), "partial": r["partial"]})
+    return {"days": rows, "total_str": size(u["total_bytes"]), "average_str": size(u["average_bytes"]),
+            "average_days": u["average_days"], "catching_up": u["catching_up"]}
 
 
 # The palettes, once, spliced into every page at import time so a theme chosen
@@ -2177,7 +2194,9 @@ STATUS_HTML = """<!doctype html>
   .err{color:var(--bad);margin-top:8px;}
   @media (max-width:560px){ table,thead,tbody,tr,th,td{display:block;}
     thead{display:none;} tr{border-bottom:1px solid var(--border);padding:6px 0;}
-    th,td{border:none;padding:2px 0;white-space:normal;} }
+    th,td{border:none;padding:2px 0;white-space:normal;}
+    /* Two short cells a row, which a phone has room for side by side. */
+    #uploaded tr{display:flex;justify-content:space-between;} }
 """ + QUIET_ONCE_CSS + """  input[type=time]{padding:6px 8px;border-radius:4px;border:1px solid var(--border);
     background:var(--bg);color:var(--text);font:inherit;color-scheme:dark;}
 </style></head><body>
@@ -2203,6 +2222,11 @@ STATUS_HTML = """<!doctype html>
   command line, which starts a Windows process under Wine, so the first reading arrives a little
   after the monitor starts.</p>
   <div id="client-body" hidden></div>
+</div>
+
+<h2>Uploaded per day</h2>
+<div class="panel" id="uploaded">
+  <p class="dim" style="margin:0">No reading yet. The figures come from the client's transmit logs.</p>
 </div>
 
 <h2>Last 24 hours</h2>
@@ -2520,6 +2544,25 @@ function renderClient(c){
   body.innerHTML = out.join('');
 }
 
+// Data sent on each of the last seven days. A day the logs have no line for is
+// not a day with nothing sent, so the two read differently.
+function renderUploaded(u){
+  if(!u) return;
+  var many = u.average_days !== 1;
+  document.getElementById('uploaded').innerHTML = '<table><thead><tr><th>Day</th><th>Uploaded</th></tr></thead><tbody>' +
+    u.days.map(function(r){
+      return '<tr><td>' + esc(r.label) + '</td><td>' +
+        (r.size_str == null ? '<span class="dim">no reading</span>' : esc(r.size_str)) +
+        (r.partial ? ' <span class="dim">(partly seen)</span>' : '') + '</td></tr>';
+    }).join('') + '</tbody></table>' +
+    '<p style="margin:8px 0 0">' + (u.total_str == null ? '' : '<strong>Last 7 days:</strong> ' + esc(u.total_str) + '. ') +
+    (u.average_str == null ? '' : '<strong>Daily average:</strong> ' + esc(u.average_str) + ', over ' +
+      (many ? 'the ' + esc(u.average_days) + ' whole days' : 'the one whole day') + ' before today.') + '</p>' +
+    '<p class="dim" style="margin:8px 0 0">' +
+    (u.catching_up ? 'Still reading the logs, so these figures will rise. ' : '') +
+    'Data sent to Backblaze, counted from the transmit logs. Files it already held are not in it.</p>';
+}
+
 function fmtTime(epoch){ try { var d = new Date(epoch*1000); return (d.getHours()<10?'0':'')+d.getHours()+':'+(d.getMinutes()<10?'0':'')+d.getMinutes(); } catch(e){ return ''; } }
 function fmtDate(epoch){ try { return new Date(epoch*1000).toLocaleDateString(undefined, {day:'numeric', month:'long'}); } catch(e){ return ''; } }
 function renderTimeline(list){
@@ -2555,6 +2598,7 @@ function load(){
                        document.getElementById('signed-in').hidden = setupPending(j.setup);
                        renderNotices(j);
                        if(j.quiet) renderOnce(j.quiet, j.quiet.clock); renderClient(j.client);
+                       renderUploaded(j.uploaded);
                        renderTimeline(j.timeline); render(); })
     .catch(function(){ err.textContent = 'Could not read the status.';
                        err.hidden = false; });
@@ -3126,6 +3170,8 @@ def api_v1_payload(d):
         "milestones": d.get("milestones"),
         # One sample a day of percent complete, oldest first, for plotting.
         "progress_history": d.get("progress_history"),
+        # Bytes sent on each of the last seven local days, from the transmit logs.
+        "uploaded": d.get("uploaded"),
         # What the set is made of, from the client's category totals. Counts
         # only, because the client does not break its byte total down the same
         # way, so a per-category size would have to be invented.
@@ -3454,6 +3500,8 @@ def metrics_text(api):
     up = api.get("uploads_today") or {}
     g("uploads_today", up.get("success"), "Successful uploads recorded today")
     g("upload_retries_today", up.get("retried_attempts"), "Attempts a vault turned away today")
+    g("uploaded_today_bytes", (api.get("uploaded") or {}).get("today_bytes"),
+      "Bytes uploaded since local midnight, from the transmit logs")
     g("compress_saved_bytes", api.get("compress_saved_bytes"), "Bytes saved by compression")
     g("last_backup_days", api.get("last_backup_days"), "Days since a backup pass completed")
     return "\n".join(out) + "\n"
@@ -3885,13 +3933,13 @@ var STAT_ITEMS = [
   ['Progress', [['backup','Backup total'],['drives','Per drive'],['remaining','Files remaining'],
                 ['first','First backup'],['since','Backing up since'],['composition','What it is made of'],
                 ['encrypted','Encryption']]],
-  ['Today', [['uploads','Uploads today'],['week','Last seven days'],['today','Today in one line'],
+  ['Today', [['uploads','Uploads today'],['week','Last seven days'],['sent','Uploaded per day'],['today','Today in one line'],
              ['compression','Compression saved'],['clientest','Client estimate']]],
   ['System', [['mem','Memory'],['swap','Swap']]]
 ];
 var STAT_PRESETS = {
   minimal: ['state','rate','inherit','backup'],
-  normal: ['state','rate','threads','rtt','session','scan','inherit','backup','remaining','first','uploads','today','mem','swap'],
+  normal: ['state','rate','threads','rtt','session','scan','inherit','backup','remaining','first','uploads','sent','today','mem','swap'],
   everything: null      // null means every item there is
 };
 var STAT_ALL = STAT_ITEMS.reduce(function(a, g){ return a.concat(g[1].map(function(i){ return i[0]; })); }, []);
@@ -4163,6 +4211,17 @@ function todayHtml(d){
          (d.upload_success[1] ? ', ' + d.upload_success[1] + ' retried' : '') +
          ', ' + sk + ' skipped</span>';
 }
+// Data sent by day, from the client's transmit logs. The tooltip has every day.
+function sentHtml(u){
+  if(!u) return '';
+  function size(r){ return r.size_str == null ? 'no reading' : r.size_str + (r.partial ? ' (partly seen)' : ''); }
+  var tip = 'Data sent to Backblaze, from the client&#39;s transmit logs.&#10;' + u.days.map(function(r){
+    return esc(r.label + ': ' + size(r)); }).join('&#10;');
+  return '<span class="stat" title="' + tip + '">Uploaded: ' + esc(size(u.days[0])) + ' today, ' +
+    esc(size(u.days[1])) + ' yesterday' +
+    (u.total_str == null ? '' : ', ' + esc(u.total_str) + ' in 7 days') +
+    (u.average_str == null ? '' : ' <span class="dim">(' + esc(u.average_str) + ' a day)</span>') + '</span>';
+}
 // Percent complete by day, one sample a day, as a small line.
 function progressSvg(hist){
   if(!hist || hist.length < 2) return '';
@@ -4384,6 +4443,7 @@ async function tick(){
                   (d.upload_success[1] ? ' <span class="dim">('+d.upload_success[1]+' retried)</span>' : '') +
                   '</span>' : ''],
         ['week', uploadStripHtml(d.upload_history)],
+        ['sent', sentHtml(d.uploaded)],
         ['today', todayHtml(d)],
         ['compression', d.compress_saved ? '<span class="stat dim">Compression saved: '+esc(d.compress_saved)+'</span>' : ''],
         ['clientest', d.perf ? '<span class="stat dim" title="Measured by the Backblaze client itself. ' +
@@ -5304,6 +5364,7 @@ class Handler(BaseHTTPRequestHandler):
                              "pause_label": snap.get("pause_label"),
                              "inherit": snap.get("inherit"),
                              "milestones": snap.get("milestones"),
+                             "uploaded": snap.get("uploaded"),
                              "quiet": dict(_quiet_state(), clock=bbquiet.clock()),
                              "timeline": timeline()})
             return True
@@ -5799,6 +5860,8 @@ def main():
                                  else "%.1f ms via %s" % (ms, peer)))
         return
 
+    # This service is the one that follows the transmit logs: see bbdata.UPLOADS.
+    bbdata.UPLOADS_OWNER = True
     threading.Thread(target=_loop, daemon=True).start()
 
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
