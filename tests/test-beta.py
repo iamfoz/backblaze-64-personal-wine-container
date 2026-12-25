@@ -136,6 +136,37 @@ ok(oct(os.stat(bbapi.DIR).st_mode & 0o777) == "0o700",
    "_mutate() tightens the key directory to 0700")
 ok(oct(os.stat(bbapi.KEYS).st_mode & 0o777) == "0o600", "the key file is owner-only")
 
+# bb-apikey runs as root through `docker exec`, and the service does not. A lock
+# left with root's ownership stops the service saving anything. The owner is
+# faked, as this suite may itself run as either.
+_owned, _own_before = [], bbapi._own_like_config
+bbapi._own_like_config = _owned.append
+with bbapi._mutate():
+    ok(bbapi.LOCK in _owned, "_mutate() gives the lock the owner of /config before the store is used")
+bbapi._own_like_config = _own_before
+
+# A lock that cannot be opened. A directory in its place stops root as well,
+# which a file mode would not.
+_lock_before = bbapi.LOCK
+bbapi.LOCK = os.path.join(FIX, "lock-is-a-directory")
+os.mkdir(bbapi.LOCK)
+try:
+    bbapi.set_enabled(True)
+    _lock_err = None
+except OSError as exc:
+    _lock_err = exc
+ok(type(_lock_err).__name__ == "StoreError" and bbapi.LOCK in str(_lock_err) and "chown" in str(_lock_err),
+   "a lock that cannot be opened is reported with the file and the repair: %r" % _lock_err)
+_cli = subprocess.run([sys.executable, "-c",
+    "import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1])\n"
+    "import bbapi, os; bbapi.DIR = sys.argv[2]; bbapi.LOCK = sys.argv[3]\n"
+    "src = open(sys.argv[4]).read(); sys.argv = ['bb-apikey', 'create', '--label', 'x', '--scope', 'read']\n"
+    "exec(compile(src, 'bb-apikey', 'exec'), {'__name__': '__main__'})",
+    LIB, bbapi.DIR, bbapi.LOCK, os.path.join(BETA, "bin", "bb-apikey")], capture_output=True, text=True)
+ok(_cli.returncode == 1 and _cli.stderr.startswith("bb-apikey: Cannot save") and "Traceback" not in _cli.stderr,
+   "and bb-apikey prints that rather than a traceback")
+bbapi.LOCK = _lock_before
+
 # The switch is the other half of the gate: a key that would otherwise pass is
 # refused while the API is off, and /api/v1 answers 404 rather than 403.
 bbapi.set_enabled(False)
@@ -160,6 +191,29 @@ _web_path = os.path.join(BETA, "bin", "bb-monitor-web")
 _spec = importlib.util.spec_from_loader("bbweb", SourceFileLoader("bbweb", _web_path))
 bbweb = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(bbweb)
+
+# A save that cannot take the lock used to drop the connection, and the page
+# had nothing to show. Over a real socket, since the answer is what is at issue.
+import http.client
+_srv = bbweb.ThreadingHTTPServer(("127.0.0.1", 0), bbweb.Handler)
+_srv.handle_error = lambda *a: None         # the old behaviour is a traceback here
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+bbapi.LOCK = os.path.join(FIX, "lock-is-a-directory")
+try:
+    _con = http.client.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=10)
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            _con.request("POST", "/manage/keys/enabled", '{"enabled": true}', {"X-Requested-With": "bb64"})
+            _res = _con.getresponse()
+            _answer = (_res.status, json.loads(_res.read()).get("error", ""))
+        except (OSError, http.client.HTTPException) as exc:
+            _answer = (None, repr(exc))
+finally:
+    bbapi.LOCK = _lock_before
+    _srv.shutdown()
+    _srv.server_close()
+ok(_answer[0] == 500 and "lock-is-a-directory" in _answer[1],
+   "a save that cannot take the lock answers 500 with the reason: %r" % (_answer,))
 
 # A page's script finds an element by its id, and gets the first one that has it.
 # On the Status page the copy button and the count below it were both "summary",
