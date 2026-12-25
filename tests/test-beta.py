@@ -3035,7 +3035,7 @@ _api_files = {
     bbdata.RECOVERY_LOG: "%d\twatchdog\trecovered: stopped the pass\n" % (_now_s - 60),
     bbdata.MILESTONES_MARK: json.dumps({"pct25": _now_s - 60}),
     bbdata.PROGRESS_HIST: json.dumps({"20261001": 10, "20261002": 10.5}),
-    bbdata.ETA_HIST: json.dumps({"20200101": 9000000.5}),
+    bbdata.ETA_HIST: json.dumps({"20200101": [1577836800, 9000000]}),
     bbdata.DONE_MARK: "done_at=%d days=3 bytes=4" % (_now_s - 60),
     bbdata.OVERVIEW: "",
 }
@@ -3074,9 +3074,9 @@ def _full_payload():
          "per_volume": bbdata.per_volume(), "remaining_shape": bbdata.remaining_shape(bt),
          "backing_up_since": bbdata.backing_up_since(), "eta_trend": bbdata._eta_trend(bt),
          "files": [("film.mkv", 10485760, 99999999, 12.34, (2, 10)), ("a.txt", 5, 0, 1, None)],
-         "recent": [{"name": "film.mkv", "t": "10:00:00", "chunked": True, "done": 3, "total": 3, "bytes": 9, "first": 1, "last": 4},
-                    {"name": "a.txt", "t": "10:00:00", "chunked": False, "small": True, "dedup": True},
-                    {"name": "b.jpg", "t": "10:00:00", "chunked": False, "thr": 1, "bytes": 9, "secs": 2, "kbit": 36}],
+         "recent": [{"id": 1, "name": "film.mkv", "t": "10:00:00", "chunked": True, "done": 3, "total": 3, "bytes": 9, "first": 1, "last": 4},
+                    {"id": 2, "name": "a.txt", "t": "10:00:00", "chunked": False, "small": True, "dedup": True},
+                    {"id": 3, "name": "b.jpg", "t": "10:00:00", "chunked": False, "thr": 1, "bytes": 9, "secs": 2, "kbit": 36}],
          "chunkmap": {"file": "film.mkv", "total": 10, "sent": [0, 1], "inflight": [2]}}
     return bbweb.api_v1_payload(d)
 

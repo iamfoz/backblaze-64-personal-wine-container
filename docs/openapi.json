@@ -950,6 +950,10 @@
                 "items": {
                   "type": "object",
                   "properties": {
+                    "id": {
+                      "type": "integer",
+                      "description": "Identifies this row until the container restarts. A multi-part file keeps its id as its parts land"
+                    },
                     "name": {
                       "type": "string"
                     },
