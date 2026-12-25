@@ -169,7 +169,7 @@ docker exec -it Backblaze64 bb-monitor
 
 ### Status
 
-The Status tab lists what needs your attention, from Backblaze's own records. It shows warnings, your licence, which drives are set to back up, how much was uploaded on each of the last seven days, the last 24 hours, and any files Backblaze has given up on.
+The Status tab lists what needs your attention, from Backblaze's own records. It shows warnings, your licence, which drives are set to back up, how much was uploaded on each of the last seven days and how long ago the last upload was, the last 24 hours, and any files Backblaze has given up on.
 
 <p><img src="docs/images/status.png" width="700" alt="The Status tab, with the state of the backup client, a list of events from the last 24 hours and the skipped files"></p>
 
@@ -196,7 +196,7 @@ These are the main panels on the Settings tab:
 |---|---|
 | Backup client | Changes Backblaze's own settings, such as the number of threads |
 | Notifications | Sends alerts to ntfy, Pushbullet, Discord, Slack, Gotify or your own webhook. They never contain file names. |
-| Warnings and events | Chooses which warnings you see and which ones notify you |
+| Warnings and events | Chooses which warnings you see and which ones notify you. The notification for [no uploads in three hours](docs/troubleshooting.md#nothing-has-been-uploaded-for-some-hours) is off until you turn it on. |
 | Exclusions | Adds rules that apply to every drive at once |
 | Automatic recovery | Lets the container [repair a stuck backup](#health-and-auto-recovery) |
 | Wine patches | Turns this project's [Wine patches](#patched-wine) on or off |
@@ -330,6 +330,7 @@ The [troubleshooting guide](docs/troubleshooting.md) covers these problems:
 - [Backblaze refuses your password](docs/troubleshooting.md#backblaze-refuses-your-password)
 - [A drive isn't being backed up](docs/troubleshooting.md#a-drive-isnt-being-backed-up)
 - [The backup stays on "Producing file lists" for hours](docs/troubleshooting.md#the-backup-stays-on-producing-file-lists-for-hours)
+- [Nothing has been uploaded for some hours](docs/troubleshooting.md#nothing-has-been-uploaded-for-some-hours)
 - [Uploads are slow](docs/troubleshooting.md#uploads-are-slow)
 - [A "Permission Issue" warning](docs/troubleshooting.md#a-permission-issue-warning-names-bzdatabzreports), which you can ignore
 

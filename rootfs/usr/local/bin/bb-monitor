@@ -142,7 +142,7 @@ STAT_ITEMS = [
                   ("composition", "What it is made of"),
                   ("encrypted", "Encryption"), ("selection", "Drive selection")]),
     ("Today", [("uploads", "Uploads today"), ("week", "Last seven days"),
-               ("sent", "Uploaded per day"),
+               ("sent", "Uploaded per day"), ("lastup", "Last upload"),
                ("compression", "Compression saved"), ("clientest", "Client estimate")]),
     ("System", [("mem", "Memory"), ("swap", "Swap"), ("uptime", "Uptime"),
                 ("server", "Upload server")]),
@@ -158,7 +158,7 @@ STAT_PRESETS = {
     # "cluster" and "encrypted" are informational in the way "server" already
     # is, so they stay out of Normal for the same reason that does.
     "Normal": ["state", "rate", "threads", "rtt", "session", "scan", "inherit", "backup",
-               "remaining", "first", "selection", "uploads", "sent", "mem", "swap", "uptime"],
+               "remaining", "first", "selection", "uploads", "sent", "lastup", "mem", "swap", "uptime"],
     "Everything": None,
 }
 PRESET_NAMES = ["Minimal", "Normal", "Everything"]
@@ -287,7 +287,8 @@ def draw(scr,d,st):
     # title bar cannot be scrolled past, so it must not carry a state that has
     # been accepted.
     dismissed=bbdismiss.keys()
-    warn=[(k,t) for k,t in warn if k not in dismissed]
+    warn=[(k,t) for k,t in warn if k not in bbdismiss.hidden()
+          and bbdismiss.health_key(k,d.get("noupload_since")) not in dismissed]
     hdr="Backblaze 64 • Upload Monitor"
     if warn: hdr += "  •  " + "; ".join(t for _,t in warn)
     clk=time.strftime("%H:%M:%S")
@@ -436,6 +437,7 @@ def draw(scr,d,st):
         parts=[("Uploaded: ",NORM),("%s today, %s yesterday"%(size(up["days"][-1]),size(up["days"][-2])),NORM)]
         if up["average_bytes"] is not None: parts.append((" (%s a day)"%human(up["average_bytes"]),NORM))
         add("TODAY","sent",txt(parts))
+        if up["last_at"]: add("TODAY","lastup",txt([("Last upload: %s ago"%eta_str(max(1,time.time()-up["last_at"])),NORM)]))
     ycomp=d.get("composition")
     if ycomp:
         # Unlike Week above, this chunk's width is not something a live refresh can

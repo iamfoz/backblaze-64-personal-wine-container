@@ -120,19 +120,20 @@
                 "lostlock",
                 "scanstop",
                 "stale",
+                "noupload",
                 "skipped",
                 "filecheck",
                 "licence",
                 "renewal"
               ],
-              "description": "What the warning is about. lostlock: every backup pass aborts at the transmit step because the client cannot see its four-hour lock, seen with client 10.0.3.1075 under Wine. scanstop: the scanner cannot open a directory, so that disk's file list ends there and files after it are not backed up."
+              "description": "What the warning is about. lostlock: every backup pass aborts at the transmit step because the client cannot see its four-hour lock, seen with client 10.0.3.1075 under Wine. scanstop: the scanner cannot open a directory, so that disk's file list ends there and files after it are not backed up. noupload: files are waiting and nothing has been uploaded for three hours, although the backup is not paused, scanning or in quiet hours."
             },
             "text": {
               "type": "string"
             },
             "key": {
               "type": "string",
-              "description": "The key that dismisses this warning. The same as kind for a health entry."
+              "description": "The key that dismisses this warning. The same as kind for a health entry, except for noupload. Its key is noupload: and the epoch second that the wait for an upload began, so a dismissal covers one wait and not the next."
             },
             "dismissed": {
               "type": "boolean",
@@ -807,7 +808,7 @@
               },
               "catching_up": {
                 "type": "boolean",
-                "description": "True while logs from before the monitor started are still being read"
+                "description": "True while the logs are still being read. The figures rise until it is false"
               }
             }
           },

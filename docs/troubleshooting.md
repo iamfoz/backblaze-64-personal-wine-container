@@ -60,6 +60,14 @@ Backblaze stops listing a disk at the first folder it can't open, and backs up n
 
 Backblaze has given up on these files and won't try them again. The Status tab lists them with the reason. For "bad permissions", check that the user in `USER_ID` can read the file.
 
+### "Nothing has been uploaded" for some hours
+
+The container shows this warning when files are waiting, nothing explains the wait and no upload has finished for three hours. The three hours start again after a pause, a scan or a restart. There's no warning if you've set Backblaze to a schedule other than **Continuously**.
+
+Open the desktop to see what Backblaze says, and run `bb-doctor`. If you dismiss the warning, it stays away for this wait. It can come back three hours after the next upload, pause, scan or restart.
+
+The matching notification is off by default. To turn it on, open **Settings > Warnings and events** and tick **Notify** beside **Nothing uploaded for three hours**. If you also have the notification for a stalled backup, this one is held back during a stall and for three hours after it clears. It's then sent if there has still been no upload.
+
 ### Uploads are slow
 
 WineHQ's Wine holds a single upload to about 140 KB/s, whatever your connection can do. An image with [patched Wine](../README.md#patched-wine) removes that limit.

@@ -159,6 +159,9 @@ EVENTS = (
      "The scanner cannot open a directory, so that disk's file list ends there. bb-doctor names it.", True),
     ("stalled",       "Backup stalled",
      "bb-health reports a HANG, a WEDGE or a DOWN.", True),
+    ("noupload",      "Nothing uploaded for three hours",
+     "Files are waiting and the backup is not paused or scanning. Held back while a stall is "
+     "being reported and for three hours after. Off until you turn it on.", True),
     ("client_paused", "Paused by the client",
      "The client paused itself, for example during Backblaze maintenance.", True),
     ("completion",    "First backup complete", "The first backup has caught up.", False),
@@ -175,6 +178,10 @@ EVENTS = (
      "line up with a backup that has started misbehaving.", False),
 )
 URGENT = ("frozen", "stalled")
+# Off until a person turns it on, so an update does not start sending a message
+# nobody asked for. A store saved before the event existed reads the same.
+OFF_BY_DEFAULT = ("noupload",)
+STALL_COVERS = 3 * 3600       # seconds after a stall clears that "noupload" is held back
 
 RETRY_AFTER = (0, 5, 15)      # seconds before each attempt
 TIMEOUT = 10
@@ -206,7 +213,7 @@ def _record(ep, ok, detail, event):
 
 
 def default():
-    return {"endpoints": [], "events": {k: True for k, _, _, _ in EVENTS},
+    return {"endpoints": [], "events": {k: k not in OFF_BY_DEFAULT for k, _, _, _ in EVENTS},
             "skipped_threshold": 1}
 
 
@@ -407,6 +414,7 @@ def conditions(api, health=None):
         "stale": "stale" in kinds,
         "lostlock": "lostlock" in kinds,
         "scanstop": "scanstop" in kinds,
+        "noupload": "noupload" in kinds,
         "stalled": hv.startswith("HANG") or hv.startswith("WEDGE") or hv.startswith("DOWN"),
         "client_paused": bool(api.get("paused")) and pl.get("who") == "client",
         "completion": bool(api.get("completion")),
@@ -446,6 +454,15 @@ def observe(api, conf=None, deliver=None, now=None):
     # no verdict yet. That is not an OK, so a stall on record stands until one comes.
     if cur["health_line"] is None:
         cur_flags["stalled"] = bool((prev or {}).get("stalled"))
+    # A stall is one reason for nothing being uploaded, and its own message says
+    # more. Once it clears, uploads have three hours to start again before this is
+    # said as well. One already sent before the stall stands.
+    cleared = (prev or {}).get("stall_cleared") or 0
+    if (prev or {}).get("stalled") and not cur_flags["stalled"]:
+        cleared = int(now)
+    covered = conf["events"].get("stalled") and not (prev or {}).get("noupload") \
+        and (cur_flags["stalled"] or 0 <= now - cleared < STALL_COVERS)
+    cur_flags["noupload"] = cur["noupload"] and not covered
     if prev is not None:
         labels = {k: (l, d, c) for k, l, d, c in EVENTS}
         for key, on in cur_flags.items():
@@ -480,7 +497,8 @@ def observe(api, conf=None, deliver=None, now=None):
                 if e["at"] > prev["recovery_at"]:
                     fired.append(("recovery", "Automatic recovery acted", "%s: %s" % (e["source"], e["text"])))
     now_conditions = dict(cur_flags, milestones=cur["milestones"], build=cur["build"],
-                          client_version=cur["client_version"], recovery_at=cur["recovery_at"])
+                          client_version=cur["client_version"], recovery_at=cur["recovery_at"],
+                          stall_cleared=cleared)
     # Only when something moved. Written on every poll this was 43,000 atomic
     # replaces a day on the user's appdata share, each one taking the store lock
     # that key creation and use also want, for a record that had not changed.
@@ -511,6 +529,9 @@ def _message(key, cur, api):
     if key == "scanstop":
         return ("The scanner cannot open a directory, so that disk's file list stops there and files "
                 "after it are not backed up. Run bb-doctor to see which.")
+    if key == "noupload":
+        return ("Nothing has been uploaded for at least three hours, although files are waiting and the "
+                "backup is not paused or scanning. Run bb-doctor to look for the cause.")
     if key == "stalled":
         return "bb-health: %s" % (cur["health_line"] or "stall")
     if key == "client_paused":
@@ -536,6 +557,8 @@ def _cleared(key, cur, threshold):
             "stale": "A backup pass has completed.",
             "lostlock": "Backup passes are getting past the four-hour lock again.",
             "scanstop": "The scanner no longer stops at a directory it cannot open.",
+            "noupload": "The wait has ended. Something was uploaded, or something else now explains it, "
+                        "such as a pause, a scan, a restart or another warning.",
             "stalled": "bb-health reports OK again.",
             "client_paused": "The client has resumed."}.get(key, key + " cleared")
 

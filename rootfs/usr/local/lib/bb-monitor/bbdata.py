@@ -20,7 +20,7 @@ Imported by path rather than installed as a package, since both callers live in
 import calendar, html, ipaddress, itertools, json, os, re, socket, struct, time, zlib
 from collections import deque
 
-import bbquiet
+import bbconfig, bbquiet
 
 # ---- config (identical to bb-monitor) ------------------------------------
 BZ = "/config/wine/dosdevices/c:/ProgramData/Backblaze/bzdata"
@@ -104,7 +104,6 @@ def setup_state():
     else:
         stage = "installing"
     return {"signed_in": stage == "signed_in", "stage": stage}
-
 
 
 # The "seen" maps below are keyed by file path or file name and were only ever
@@ -551,8 +550,11 @@ def scan_stops(text=None, exists=None):
     return [(w, c) for w, c in seen.items() if exists(w)]
 
 
-def health(data=None):
+def health(data=None, waiting=None):
     """Conditions to warn about, from the client's records.
+
+    `waiting` is given the kinds already found and returns when the wait for an
+    upload began, once that wait is worth a warning. See no_upload_since().
 
     A safety freeze stops backups entirely, an unclean file check means the
     client thinks something is wrong, and a backup that has not completed within
@@ -590,6 +592,11 @@ def health(data=None):
     if lost:
         out.append(("lostlock", "The client lost its four-hour lock %d times since a pass last got "
                                 "past that point, so no backup pass completes" % lost))
+    since = waiting({k for k, _ in out}) if waiting else None
+    if since:
+        hours = int((time.time() - since) // 3600)
+        out.append(("noupload", "Nothing has been uploaded in the last %s, and files are still waiting"
+                                % ("%d hours" % hours if hours < 48 else "%d days" % (hours // 24))))
     return out
 
 
@@ -1891,7 +1898,14 @@ def gather(prev):
     o["per_volume"] = per_volume()
     o["remaining_shape"] = remaining_shape(bt)
     o["perf"] = measured_perf()
-    o["health"] = health(bt)
+    o["inherit"] = inherit()
+    o["uploaded"] = uploaded(ts)
+    o["noupload_since"] = None
+
+    def waiting(kinds):
+        o["noupload_since"] = no_upload_since(o, kinds, bool(threads) and live_bps >= NOUPLOAD_MOVING, ts)
+        return o["noupload_since"]
+    o["health"] = health(bt, waiting)
     o["upload_success"] = upload_success_today()
     o["upload_history"] = upload_history()
     o["completion"] = completion(bt)
@@ -1904,10 +1918,8 @@ def gather(prev):
     o["skipped"] = skipped_files()
     o["skipped_list"] = skipped_list()
     o["pause_label"] = pause_label(o["pause"])
-    o["inherit"] = inherit()
     o["milestones"] = milestones(bt)
     o["progress_history"] = progress_history(data=bt)
-    o["uploaded"] = uploaded(ts)
     o["files"] = files
 
     # A push has ended when its slot is empty, carries another push, or carries
@@ -2170,7 +2182,9 @@ _NUMBYTES = re.compile(rb"numBytes=(\d{1,12}) bytes")
 
 def _new_uploads():
     return {"days": {}, "logs": {}, "last": None, "from": None, "behind": False,
-            "sizes": {}, "saved": 0, "dirty": False, "loaded": False}
+            "sizes": {}, "saved": 0, "dirty": False, "loaded": False,
+            # These belong to the warning about no uploads: see no_upload_since().
+            "since": None, "warn": False, "schedule": None, "boot": None, "held": None, "checked": 0}
 
 
 _uploads = _new_uploads()
@@ -2208,20 +2222,41 @@ def _uploads_file():
                          for k, v in d["logs"].items()},
                 "last": int(d["last"]) if d.get("last") else None,
                 "from": int(d["from"]) if d.get("from") else None,
-                "behind": bool(d.get("behind")), "saved": int(d["at"])}
+                "behind": bool(d.get("behind")), "saved": int(d["at"]),
+                "since": int(d["since"]) if d.get("since") else None, "warn": bool(d.get("warn")),
+                "schedule": str(d["schedule"]) if d.get("schedule") else None, "boot": d.get("boot")}
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError):
         return None
 
 
-def _uploads_save(now):
+def _uploads_load(now):
+    """Take up the record the last run left. Its wait for an upload goes on only
+    if that run ended just now in this same container: after a longer gap, or a
+    restart that stopped the client as well, the three hours start again."""
+    u, boot = _uploads, _container_id()
+    u.update(_uploads_file() or {}, loaded=True)
+    if u["since"] is None or u["boot"] != boot or not 0 <= now - u["saved"] <= UPLOADS_STALE:
+        u.update(since=int(now), warn=False, boot=boot)
+
+
+def _container_id():
+    """What tells this start of the container from the last: when its first
+    process started, in clock ticks since the host did."""
+    f = read(PROC + "/1/stat").rpartition(")")[2].split()
+    return f[19] if len(f) > 19 else None
+
+
+def _uploads_save(now, at_once=False):
     u = _uploads
-    wait = UPLOADS_SAVE if u["dirty"] else UPLOADS_BEAT
+    wait = 0 if at_once else UPLOADS_SAVE if u["dirty"] else UPLOADS_BEAT
     if 0 <= now - u["saved"] < wait:
         return
     # Taken as saved even when the disk is full, so that is tried once a minute.
     u["saved"], u["dirty"] = int(now), False
     _write_whole(UPLOADS, json.dumps({"at": int(now), "days": u["days"], "logs": u["logs"],
-                                      "last": u["last"], "from": u["from"], "behind": u["behind"]}))
+                                      "last": u["last"], "from": u["from"], "behind": u["behind"],
+                                      "since": u["since"], "warn": u["warn"],
+                                      "schedule": u["schedule"], "boot": u["boot"]}))
 
 
 def _count_pushes(data, now):
@@ -2248,7 +2283,7 @@ def _count_pushes(data, now):
             if m and _local_day(at) >= oldest:
                 u["days"][_local_day(at)] += int(m.group(1))
             # A push counts as an upload whatever its size, even if none is given.
-            if at <= now + 60 and at > (u["last"] or 0):
+            if at <= now + 60 and at > (_last_push(now) or 0):
                 u["last"] = at
         pos = data.find(_PUSH, end) if end >= 0 else -1
 
@@ -2297,24 +2332,30 @@ def _forget_logs(names):
 
 
 def _drop_future(now):
-    """Forget what was dated by a clock that was ahead and has been put right. No
-    new push could be later than such a `last`, and such days push out real ones."""
+    """Read the logs again when a day on record is still to come. The clock was
+    ahead then or is behind now, as on a host that starts before its time is set,
+    and only the logs tell which days were real."""
     u, tomorrow = _uploads, _local_day(now + 86400)
-    if u["last"] and u["last"] > now + 60:
-        u["last"] = None
-    if u["from"] and u["from"] > now + 60:
-        u["from"] = None
-    for day in [d for d in u["days"] if d > tomorrow]:
-        del u["days"][day]
-    for entry in u["logs"].values():
-        entry[3] = min(entry[3], int(now))
+    if any(d > tomorrow for d in u["days"]):
+        u.update(days={}, logs={}, sizes={}, **{"from": None})
+
+
+def _last_push(now):
+    """When the last push landed, or None. One dated in the future is kept, in case
+    it is the clock that is wrong, and says nothing until the clock agrees."""
+    last = _uploads["last"]
+    return last if last and last <= now + 60 else None
 
 
 def _follow_logs(now):
     """Bring the totals up to date from the logs."""
     u = _uploads
     if not u["loaded"]:
-        u.update(_uploads_file() or {}, loaded=True)
+        _uploads_load(now)
+    # A gap this long between saves is a clock that was put right or a host that
+    # slept. Neither is time in which the backup could have uploaded.
+    if now - u["saved"] > UPLOADS_STALE:
+        u["since"] = int(now)
     # A log not written to since the oldest day began has nothing for these days.
     t = time.strptime(_days_back(now, UPLOADS_KEEP)[0], "%Y%m%d")
     since = time.mktime((t.tm_year, t.tm_mon, t.tm_mday, 0, 0, 0, 0, 0, -1))
@@ -2324,6 +2365,8 @@ def _follow_logs(now):
         for f in os.listdir(LOGDIR):
             if f.endswith(".log"):
                 st = os.stat(os.path.join(LOGDIR, f))
+                if st.st_mtime > now + 86400:
+                    continue                          # read once the clock is right
                 if st.st_mtime >= since:
                     found.append((st.st_mtime_ns, st.st_size, f))
                 elif u["from"] is None or st.st_mtime < u["from"]:
@@ -2383,7 +2426,90 @@ def uploaded(now=None):
     return {"days": days, "today_bytes": days[-1]["bytes"], "yesterday_bytes": days[-2]["bytes"],
             "total_bytes": sum(seen) if seen else None,
             "average_bytes": sum(whole) // len(whole) if whole else None, "average_days": len(whole),
-            "last_at": u["last"], "catching_up": u["behind"]}
+            "last_at": u["last"] if u["last"] and u["last"] <= now + 60 else None,
+            "catching_up": u["behind"]}
+
+
+# ---- nothing uploaded for three hours -------------------------------------------------
+# A backup with files waiting, that is not paused, scanning or held up by
+# something already reported, should land a push now and then. When none has for
+# three hours, that is worth a warning.
+#
+# Which warning is raised when two could be:
+#   stale      needs a backup that has caught up, and this one a backup that has
+#              not, so the two are never true together.
+#   lostlock   wins, and so do a safety freeze, a failed renewal and an expired
+#              licence. Each names the cause, and this is what follows from it.
+#   stalled    is not a warning on the pages but a notification from bb-health,
+#              which names the fault after 20 minutes. It wins there: see
+#              bbnotify.observe(). The pages show this one.
+NOUPLOAD_AFTER = 3 * 3600
+# Bytes a second that count as a part on its way. Twenty threads sending 10 MB
+# parts at less than this land none in three hours. The network counter also
+# has the desktop and these pages in it, so a push has to be running as well.
+NOUPLOAD_MOVING = 20480
+
+
+def _client_stopped():
+    """Whether the client reports a freeze or a licence that stops the backup. A
+    licence that is only due to expire does not."""
+    kinds = {k for k, _ in bbconfig.health()}
+    if "licence" in kinds:
+        days = bbconfig.licence_words((bbconfig.cached() or {}).get("license"))["days_left"]
+        if days is None or days < 0:
+            return True
+    return bool(kinds & {"frozen", "renewal"})
+
+
+def _no_upload_due(o, kinds, schedule):
+    """Whether something explains why nothing is being uploaded. Quiet hours do so by
+    the pause they set. Their timetable is not looked at, because a window can be
+    skipped or the backup started by hand in it, and it should then be uploading."""
+    b = o.get("backup") or {}
+    return bool(not signed_in()
+                or (o.get("pause") or {}).get("paused")
+                or o.get("scan") or (o.get("state") or "").startswith(("Scanning", "Producing"))
+                or o.get("inherit")
+                or kinds & {"frozen", "lostlock"} or _client_stopped()
+                or (b.get("total") and _caught_up(b))
+                or (schedule and not schedule.lower().startswith("contin")))
+
+
+def no_upload_since(o, kinds, moving=False, now=None):
+    """When the wait for an upload began, once it has lasted three hours, or None.
+
+    The three hours start again after each upload, and after anything that
+    explains why there was none. They do not start again for a reading that is
+    missing, because the client rewrites its files and its settings take a minute
+    to read after a restart. The answer then stays as it was. A schedule never
+    yet read is one of those: a person who has the client back up once a day
+    would otherwise be told of a fault every day.
+    """
+    now = now if now is not None else time.time()
+    if not UPLOADS_OWNER:
+        u = _uploads_file()
+        return u["since"] if u and u["warn"] and now - u["saved"] <= UPLOADS_STALE else None
+    u = _uploads
+    said = ((bbconfig.cached() or {}).get("schedule") or {}).get("backup_schedule_type")
+    if isinstance(said, str) and said:
+        u["schedule"] = said
+    held = _no_upload_due(o, kinds, u["schedule"])
+    # After a restart the client checks files that Backblaze already holds, for
+    # hours on a large set. Nothing is sent and nothing is wrong.
+    checked = max([r["id"] for r in _recent if r.get("dedup")] or [0])
+    since = min(u["since"] or now, now)
+    if held or moving or checked > u["checked"]:
+        since = now
+    if _last_push(now):
+        since = max(since, min(u["last"], now))
+    # Until the logs are read to the end, the last push found is an old one.
+    known = bool((o.get("backup") or {}).get("total") and u["schedule"] and not u["behind"])
+    warn = now - since >= NOUPLOAD_AFTER and (known or u["warn"])
+    changed = (warn, held) != (u["warn"], u["held"])
+    u.update(since=int(since), warn=warn, held=held, checked=checked)
+    if changed:
+        _uploads_save(now, at_once=True)
+    return u["since"] if warn else None
 
 
 # ---- per-drive progress ----------------------------------------------------------

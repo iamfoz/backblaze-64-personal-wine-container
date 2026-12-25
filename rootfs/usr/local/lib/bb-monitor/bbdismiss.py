@@ -29,9 +29,9 @@ STORE = bbapi.DIR + "/dismissed.json"
 
 # Either a bare kind, as health() reports it, or "selection:<DRIVE>" where the
 # drive is exactly the key drive_selection() returns: an upper-case letter, a
-# colon and one backslash. Nothing else is stored, so a key can never carry a
+# colon and one backslash, or "noupload:<epoch>": see health_key(). Nothing else is stored, so a key can never carry a
 # path separator, a dot segment or anything else that reads as a file name.
-KEY = re.compile(r'^[a-z]+(:[A-Z]:\\)?$')
+KEY = re.compile(r'^[a-z]+(:([A-Z]:\\|[0-9]{1,12}))?$')
 KIND = re.compile(r'^[a-z]+$')
 
 _lock = threading.Lock()
@@ -41,6 +41,13 @@ _cache = None           # (signature, frozenset of keys to suppress, frozenset o
 def key_for(kind, subject=None):
     """The key for a warning. `subject` is the drive for a selection notice."""
     return "%s:%s" % (kind, subject) if subject else str(kind)
+
+
+def health_key(kind, since=None):
+    """The key for an entry in the health list. Most are the kind. The warning
+    that nothing was uploaded carries when that wait began, so a dismissal
+    covers this wait however long it gets and the next one warns again."""
+    return key_for(kind, since if kind == "noupload" else None)
 
 
 def _signature():
@@ -146,6 +153,9 @@ def dismiss(key, text=""):
     text = (text or "").replace("\r", " ").replace("\n", " ").strip()[:200]
     with bbapi._mutate():
         rec = load()
+        # A wait that is over never comes back, so only the newest is kept.
+        if key.startswith("noupload:"):
+            rec["keys"] = {k: v for k, v in rec["keys"].items() if not k.startswith("noupload:")}
         rec["keys"][key] = {"at": int(time.time()), "text": text}
         _write(rec)
     return rec

@@ -151,7 +151,10 @@ def export(passphrase=None, build=None):
             "notifications": {"endpoints": [], "events": notify["events"],
                               "skipped_threshold": notify["skipped_threshold"]},
             "quiet_hours": bbquiet.load(),
-            "warnings": {"dismissed": bbdismiss.load()["keys"],
+            # Not a wait for an upload: it is over by then, and a version from
+            # before that warning would refuse the whole file for its key.
+            "warnings": {"dismissed": {k: v for k, v in bbdismiss.load()["keys"].items()
+                                       if not k.startswith(WAITS)},
                          "hidden": sorted(bbdismiss.hidden())},
         },
     }
@@ -242,6 +245,11 @@ def _check_key_records(records):
     return out
 
 
+# A dismissed wait for an upload belongs to this container, so a settings file
+# neither carries one nor takes one away.
+WAITS = "noupload:"
+
+
 def _check_warnings(sec):
     if not isinstance(sec, dict):
         raise ValueError("warnings must be an object")
@@ -249,6 +257,8 @@ def _check_warnings(sec):
     for key, rec in (sec.get("dismissed") or {}).items():
         if not bbdismiss.KEY.match(str(key)) or not isinstance(rec, dict):
             raise ValueError("a dismissed warning has a malformed key")
+        if str(key).startswith(WAITS):
+            continue
         keys[str(key)] = {"at": int(rec.get("at") or 0),
                           "text": str(rec.get("text") or "")[:200]}
     hidden = sec.get("hidden") or []
@@ -397,7 +407,11 @@ def _check(doc, passphrase, sections, write_client):
 
 def _save_warnings(rec):
     with bbapi._mutate():
-        bbdismiss._write(rec)
+        try:
+            waits = {k: v for k, v in bbdismiss.load()["keys"].items() if k.startswith(WAITS)}
+        except (TypeError, ValueError):        # damaged, and about to be replaced
+            waits = {}
+        bbdismiss._write(dict(rec, keys=dict(rec["keys"], **waits)))
     return None
 
 

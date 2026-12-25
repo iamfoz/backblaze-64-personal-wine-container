@@ -226,7 +226,7 @@ support thread. No file names.
 Requires `read`. The numbers in the status payload in Prometheus text format, as gauges
 with a `bb64_` prefix: rate, threads, pause, progress, ETA, scan, memory, swap, RTT,
 skipped files, each health warning as `bb64_health_warning{kind="..."}`, today's uploads
-and retries, bytes uploaded today, compression saved, days since a completed pass. The kinds are the ones that
+and retries, bytes uploaded today, the time of the last upload, compression saved, days since a completed pass. The kinds are the ones that
 [`health`](#health) lists.
 
 `bb64_health_warning` reads 1 only while the warning is raised and has not been dismissed:
@@ -569,7 +569,7 @@ An array, empty when nothing is wrong. Each entry:
 |---|---|---|
 | `kind` | string | Machine-readable category, one of the kinds below. |
 | `text` | string | Human-readable description. |
-| `key` | string | The key that dismisses this warning. The same as `kind` for a health entry. |
+| `key` | string | The key that dismisses this warning. The same as `kind`, except for `noupload`: its key is `noupload:` and the epoch second that the wait for an upload began, so a dismissal covers one wait and not the next. |
 | `dismissed` | boolean | True when somebody has dismissed it in the web interface, or its kind is hidden there. |
 | `hidden` | boolean | True when this kind of warning is switched off on the Settings tab. |
 | `critical` | boolean | True for a warning that cannot be dismissed or hidden: a safety freeze, and passes losing the four-hour lock. |
@@ -580,6 +580,7 @@ An array, empty when nothing is wrong. Each entry:
 | `lostlock` | The client loses its four-hour lock on every pass, so no pass completes. Seen with client 10.0.3.1075 under Wine. |
 | `scanstop` | The scanner cannot open a directory. That disk's file list ends there, and files after it are not backed up. |
 | `stale` | No backup has completed within the limit in the client's settings. |
+| `noupload` | Files are waiting and nothing has been uploaded for three hours. Not raised while the backup is paused (quiet hours included), scanning, inheriting a backup state, re-checking files Backblaze already holds, caught up, set to a schedule other than continuous, or held up by a `frozen`, `lostlock`, `renewal` or expired `licence` warning. The three hours start again when any of those ends, and when the container starts. |
 | `skipped` | The client has given up on files. |
 | `filecheck` | The client's file check found a problem. |
 | `licence` | The licence has expired, expires within two weeks, or is in a state other than active. |

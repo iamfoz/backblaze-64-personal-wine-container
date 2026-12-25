@@ -2023,7 +2023,8 @@ ok(bbnotify.observe(_api(False, client="10.0.3.1075"), NCONF, deliver=lambda *a:
 
 def _events(*seen):
     """What each payload fires, from a baseline of nothing wrong. Each item is
-    (payload changes, bb-health's verdict, skipped threshold)."""
+    (payload changes, bb-health's verdict, skipped threshold), and the time when
+    that matters."""
     bbnotify._state_mem.clear()
     if os.path.exists(bbnotify.STATE):
         os.unlink(bbnotify.STATE)
@@ -2031,10 +2032,11 @@ def _events(*seen):
     before = bbnotify.health_verdict, bbnotify.BB_HEALTH
     bbnotify.BB_HEALTH = __file__           # only has to exist
     try:
-        for api, verdict, thr in (({}, "OK", 1),) + seen:
+        for api, verdict, thr, *at in (({}, "OK", 1),) + seen:
             bbnotify.health_verdict = lambda: verdict
             out.append([(t, m) for _, t, m in bbnotify.observe(
-                dict(_api(False), **api), dict(NCONF, skipped_threshold=thr), deliver=lambda *a: None)])
+                dict(_api(False), **api), dict(NCONF, skipped_threshold=thr), deliver=lambda *a: None,
+                now=at[0] if at else None)])
     finally:
         bbnotify.health_verdict, bbnotify.BB_HEALTH = before
     return out[1:]
@@ -4264,6 +4266,7 @@ try:
     _uplog(9, "".join(_upline(_UP_NOW - 100 + _i, 1) for _i in range(20)), _UP_NOW)
     bbdata.uploaded(_UP_NOW)
     os.truncate(_UPLOG + "/bztransmit09.log", os.path.getsize(_UPLOG + "/bztransmit09.log") - 200)
+    os.utime(_UPLOG + "/bztransmit09.log", (_UP_NOW + 1, _UP_NOW + 1))     # truncate() dates it today
     ok(bbdata.uploaded(_UP_NOW + 2)["today_bytes"] == 20, "a log that lost its end is not counted again")
     _uplog(9, _upline(_UP_NOW + 4, 100), _UP_NOW + 4, "a")
     ok(bbdata.uploaded(_UP_NOW + 4)["today_bytes"] == 120, "and what is added to it is")
@@ -4313,9 +4316,8 @@ try:
         _uplog(19 + _i, _upline(_ahead + _i * 86400, 5), _ahead + _i * 86400)
         bbdata.uploaded(_ahead + _i * 86400)
     _got = bbdata.uploaded(_UP_NOW + 60)
-    ok((_got["last_at"], _got["today_bytes"], sorted(bbdata._uploads["days"])) == (None, 100, ["20260909"]),
+    ok((_got["last_at"], _got["today_bytes"], sorted(bbdata._uploads["days"])) == (_UP_NOW - 60, 100, ["20260909"]),
        "a push and days in the future are dropped, and real days stay: %r" % _got)
-    ok(max(_e[3] for _e in bbdata._uploads["logs"].values()) <= _UP_NOW + 60, "and no log is dated in the future")
     _uplog(9, _upline(_UP_NOW + 90, 7), _UP_NOW + 90, "a")
     _got = bbdata.uploaded(_UP_NOW + 90)
     ok((_got["last_at"], _got["today_bytes"]) == (_UP_NOW + 90, 107), "the next push is the last one again: %r" % _got)
@@ -4325,6 +4327,16 @@ try:
     ok(bbdata.uploaded(_UP_NOW) is None, "a record that began in the future is no reading")
     _uplog(9, _upline(_UP_NOW + 2, 7), _UP_NOW + 2)
     ok(_updays(bbdata.uploaded(_UP_NOW + 2))[-1] == ("09", 7, True), "and begins again with the next line")
+
+    # A clock that is behind for a poll, as when a host starts before its time is set.
+    for _behind in (4 * 3600, 3 * 86400, 400 * 86400):
+        _upwipe()
+        for _i in range(3):
+            _uplog(7 + _i, _upline(_UP_NOW - (2 - _i) * 86400, 100), _UP_NOW - (2 - _i) * 86400)
+        _was = bbdata.uploaded(_UP_NOW)
+        bbdata.uploaded(_UP_NOW - _behind)
+        ok(bbdata.uploaded(_UP_NOW + 2) == _was and _was["total_bytes"] == 300,
+           "a clock %d hours behind for a poll loses no day" % (_behind // 3600))
 
     # Stamps are UTC and days are local, in a zone either side of it.
     for _zone, _want in (("XXX-05:30", [("08", 1, True), ("09", 2, False)]), ("XXX+07", [("08", 3, True), ("09", None, False)])):
@@ -4353,7 +4365,8 @@ try:
         ok(bbdata._uploads_file() is None, "a spoiled record is read as none: %r" % _bad)
 
     _u = {"days": [{"day": "202609%02d" % (3 + i), "bytes": None if i == 2 else i << 30, "partial": i == 1} for i in range(7)],
-          "total_bytes": 19 << 30, "average_bytes": 3 << 30, "average_days": 4, "catching_up": False}
+          "total_bytes": 19 << 30, "average_bytes": 3 << 30, "average_days": 4, "catching_up": False,
+          "last_at": int(time.time()) - 4 * 3600 - 630}
     _words = bbweb.uploaded_words(_u)
     ok([r["label"] for r in _words["days"][:3]] == ["Today", "Yesterday", "Mon 07 Sep"], "the pages name the days, newest first")
     if shutil.which("node"):
@@ -4363,7 +4376,7 @@ try:
         _html = _js(bbweb.STATUS_HTML, ["esc", "renderUploaded"],
                     "var el = {}; var document = {getElementById: function(){ return el; }}; "
                     "eval(renderUploaded.toString() + ';renderUploaded(%s)'); return el.innerHTML;" % json.dumps(_words))
-        ok("no reading" in _html and "3.0 GB, over the 4 whole days" in _html, "and the Status tab: %s" % _html)
+        ok("no reading" in _html and "4h 10m ago" in _html and "3.0 GB, over the 4 whole days" in _html, "and the Status tab: %s" % _html)
 finally:
     for _n, _v in _up_kept.items():
         setattr(bbdata, _n, _v)
@@ -4372,6 +4385,271 @@ finally:
     else:
         os.environ["TZ"] = _tz_kept
     time.tzset()
+
+# ---- nothing uploaded for three hours --------------------------------------------------
+_no_kept = {n: getattr(bbdata, n) for n in ("LOGDIR", "UPLOADS", "UPLOADS_OWNER", "UPLOADS_CHUNK", "_uploads", "signed_in",
+                                            "_container_id", "_recent")}
+_no_cache, _no_store = bbconfig._cache, bbdismiss.STORE
+_H = 3600
+
+
+def _client_says(schedule="continuously", **more):
+    raw = dict(_client_raw, **{"/settings": {"backup_schedule_type": schedule},
+                               "/backup/license": {"status": "billing_active", "renewal_failure": "none"},
+                               "/backup/status": {"safety_freeze": "not_frozen"}})
+    raw.update(more)
+    bbconfig._cache = dict(_no_cache, data=dict(bbconfig._shape(raw), ok=True, at=0, error=None))
+
+
+def _wait(at, kinds=(), moving=False, gap=False, **o):
+    """What one poll says at that time, with a backup that ought to be uploading
+    except for what is given. The polls since the last one are taken as made,
+    unless there was a gap in them."""
+    base = {"backup": {"total": 100, "done": 50}, "pause": {"paused": False}, "scan": None, "inherit": None,
+            "state": "Transmitting"}
+    if bbdata._uploads["loaded"] and not gap:
+        bbdata._uploads["saved"] = at - bbdata.UPLOADS_BEAT - 1
+    bbdata.uploaded(at)
+    return bbdata.no_upload_since(dict(base, **o), set(kinds), moving, at)
+
+
+def _started(at=_UP_NOW, push=None):
+    """A container that starts at `at`, with nothing on record but one push."""
+    _upwipe()
+    _client_says()
+    if push:
+        _uplog(9, _upline(push, 10), push)
+    _wait(at)
+
+
+try:
+    bbdata.LOGDIR, bbdata.UPLOADS, bbdata.UPLOADS_OWNER = _UPLOG, os.path.join(_UP, "record"), True
+    bbdata.signed_in, bbdata._container_id, bbdata._recent = lambda: True, lambda: "1", []
+    bbdismiss.STORE, bbdismiss._cache = os.path.join(_UP, "dismissed.json"), None
+
+    _started(push=_UP_NOW - 9 * _H)
+    ok(_wait(_UP_NOW + 3 * _H - 1) is None, "nothing for twelve hours is no warning in a container up for less than three")
+    ok(_wait(_UP_NOW + 3 * _H) == _UP_NOW, "and is one after three")
+    _k1 = [bbdismiss.health_key("noupload", _wait(_UP_NOW + _i * _H)) for _i in (3, 4, 30)]
+    ok(len(set(_k1)) == 1, "the key does not change as the hours go by: %r" % _k1)
+    _uplog(9, _upline(_UP_NOW + 31 * _H, 0).replace(" numBytes=0 bytes (1 MBytes),", ""), _UP_NOW + 31 * _H, "a")
+    ok(_wait(_UP_NOW + 31 * _H) is None, "a push of any size ends it")
+    ok(_wait(_UP_NOW + 34 * _H) == _UP_NOW + 31 * _H, "and the next wait is counted from that push")
+
+    # What explains the wait, each held for four hours and then over.
+    _expired = {"/backup/license": {"status": "expires_20200101000000", "renewal_failure": "none"}}
+    _failed = {"/backup/license": {"status": "billing_active", "renewal_failure": "card_declined"}}
+    for _what, _o, _says in (
+            ("a pause", {"pause": {"paused": True}}, {}), ("a scan", {"scan": {"pct": 1}}, {}),
+            ("file lists being made", {"state": "Producing file lists"}, {}), ("an inherit", {"inherit": {"stage": "x"}}, {}),
+            ("a backup that has caught up", {"backup": {"total": 100, "done": 99}}, {}),
+            ("a safety freeze", {"kinds": ["frozen"]}, {}), ("passes losing their lock", {"kinds": ["lostlock"]}, {}),
+            ("bytes still going out", {"moving": True}, {}),
+            ("a schedule of once a day", {}, {"schedule": "once_per_day"}),
+            ("a freeze only the client reports", {}, {"/backup/status": {"safety_freeze": "frozen"}}),
+            ("an expired licence", {}, _expired), ("a failed renewal", {}, _failed)):
+        _started()
+        _client_says(**_says)
+        _during = [_wait(_UP_NOW + _i * 600, **_o) for _i in range(25)]
+        _client_says()
+        _end = _UP_NOW + 24 * 600
+        ok(_during == [None] * 25 and _wait(_end + 3 * _H - 1) is None and _wait(_end + 3 * _H) == _end,
+           "%s is no warning, and the three hours start again after it" % _what)
+    _started()
+    bbdata.signed_in = lambda: False
+    _during = _wait(_UP_NOW + 4 * _H)
+    bbdata.signed_in = lambda: True
+    ok(_during is None and _wait(_UP_NOW + 5 * _H) is None and _wait(_UP_NOW + 7 * _H) == _UP_NOW + 4 * _H, "nor is it before the sign-in")
+    # A window of quiet hours that is skipped, or that a person started the backup in.
+    _ql, bbquiet.load = bbquiet.load, lambda: {"enabled": True, "windows": [{"days": list(range(7)), "start": "00:00", "end": "23:59"}]}
+    _started()
+    ok(_wait(_UP_NOW + 3 * _H) == _UP_NOW, "a window that does not pause the backup does not explain the wait")
+    bbquiet.load = _ql
+    _started()
+    bbdata._recent = [{"id": 7, "dedup": True}]
+    _wait(_UP_NOW + 2 * _H)
+    ok(_wait(_UP_NOW + 4 * _H) is None and _wait(_UP_NOW + 5 * _H), "a file checked and already held starts it again, once")
+    bbdata._recent = []
+
+    # A reading that is missing gives no warning, and does not start the wait again.
+    _started()
+    ok(_wait(_UP_NOW + 4 * _H, backup=None) is None and _wait(_UP_NOW + 4 * _H, backup={"total": 0, "done": 0}) is None,
+       "no totals, no warning")
+    ok(_wait(_UP_NOW + 4 * _H + 2) == _UP_NOW, "and the wait stands once they are back")
+    ok(_wait(_UP_NOW + 4 * _H + 4, backup=None) == _UP_NOW, "nor does a gap in them take a warning away")
+    _started()
+    bbconfig._cache = dict(_no_cache, data=None)
+    bbdata._uploads["schedule"] = None
+    ok(_wait(_UP_NOW + 9 * _H) is None, "a schedule never read is no warning")
+    _client_says()
+    ok(_wait(_UP_NOW + 9 * _H + 2) == _UP_NOW, "and the wait stands once it is read")
+
+    # A restart of the monitor alone, and of the container.
+    _started()
+    ok(_wait(_UP_NOW + 4 * _H) == _UP_NOW, "a wait to restart in")
+    _uprestart()
+    bbconfig._cache = dict(_no_cache, data=None)
+    ok(_wait(_UP_NOW + 4 * _H + 60) == _UP_NOW, "the monitor's restart keeps the warning and its key, before the client is read")
+    bbdata.UPLOADS_OWNER = False
+    ok(_wait(_UP_NOW + 4 * _H + 70) == _UP_NOW and _wait(_UP_NOW + 5 * _H) is None, "bb-monitor shows it, from a record that is kept up")
+    bbdata.UPLOADS_OWNER = True
+    _uprestart()
+    ok(_wait(_UP_NOW + 9 * _H) is None, "a monitor away for hours starts the wait again")
+    _client_says()
+    ok(_wait(_UP_NOW + 13 * _H) == _UP_NOW + 9 * _H, "and warns three hours on")
+    _uprestart()
+    bbdata._container_id = lambda: "2"
+    ok(_wait(_UP_NOW + 13 * _H + 60) is None, "a restart of the container starts it again at once")
+
+    # A push dated by a clock that was ahead does not hold the warning back for ever.
+    _started()
+    _uplog(9, _upline(_UP_NOW + 40 * _H, 1), _UP_NOW + 40 * _H)
+    ok(_wait(_UP_NOW + 40 * _H) is None and _wait(_UP_NOW + 60) is None and _wait(_UP_NOW + 60 + 3 * _H) == _UP_NOW + 60,
+       "the warning is raised three hours after the clock is put right")
+
+    # Nor does one that was behind, or a host that slept, raise it at once.
+    for _first, _what in ((_UP_NOW - 4 * _H, "a clock put forward"), (_UP_NOW, "a host asleep for hours")):
+        _started(_first)
+        ok(_wait(_first) is None and _wait(_first + 4 * _H + 60, gap=True) is None, "%s starts the wait again" % _what)
+        ok(_wait(_first + 7 * _H + 60) == _first + 4 * _H + 60, "and the warning comes three hours after that")
+
+    # While old logs are read in, the last push found is an old one.
+    _started()
+    bbdata.UPLOADS_CHUNK = 4096
+    _uplog(9, "".join(_upline(_UP_NOW + _i * 100, 1) for _i in range(145)), _UP_NOW + 4 * _H)
+    bbdata._uploads.update(since=_UP_NOW - 1)
+    _during = []
+    while not _during or bbdata._uploads["behind"]:
+        _during.append(_wait(_UP_NOW + 4 * _H + 1))
+    ok(len(_during) > 3 and set(_during) == {None}, "no warning from a log only read in part: %r" % _during)
+    bbdata.UPLOADS_CHUNK = _no_kept["UPLOADS_CHUNK"]
+
+    # Through health(), the page, the dismissal and the switch that hides it.
+    _began = int(time.time()) - 5 * _H - 60
+    _found = [t for k, t in bbdata.health(None, lambda kinds: _began) if k == "noupload"]
+    ok(_found == ["Nothing has been uploaded in the last 5 hours, and files are still waiting"], "the warning says how long: %r" % _found)
+    ok("noupload" not in dict(bbdata.health()), "and is not raised by itself")
+    _entry = lambda since: [h for h in bbweb.health_entries([("noupload", "x")], since) if h["kind"] == "noupload"][0]
+    ok(_entry(5)["key"] == "noupload:5" and not _entry(5)["dismissed"], "its key names the wait")
+    bbdismiss.dismiss("noupload:5", "x")
+    ok(_entry(5)["dismissed"] and not _entry(6)["dismissed"], "a dismissal covers one wait and not the next")
+    _snap = {"health": [_entry(5), _entry(6)]}
+    bbdismiss.dismiss("noupload:6", "x")
+    ok(bbsettings.export()["sections"]["warnings"]["dismissed"] == {}, "a dismissed wait is not exported")
+    _own = bbsettings.export()
+    bbsettings.import_(_own, None, ["warnings"])
+    ok("noupload:6" in bbdismiss.load()["keys"], "and importing that file does not bring its warning back")
+    _own["sections"]["warnings"]["dismissed"] = {"noupload:7": {"at": 1, "text": "x"}}
+    bbsettings.import_(_own, None, ["warnings"])
+    ok(list(bbdismiss.load()["keys"]) == ["noupload:6"], "nor does a file bring in a wait from another container")
+    ok([h["dismissed"] for h in bbweb.fresh_dismissals(_snap)["health"]] == [False, True] and
+       [r["key"] for r in bbdismiss.listing()] == ["noupload:6"], "and only the newest is kept")
+    bbdismiss.reset()
+    bbdismiss.set_hidden(["noupload"])
+    ok(_entry(7)["hidden"] and _entry(7)["dismissed"] and bbweb.fresh_dismissals(_snap)["health"][0]["hidden"],
+       "hiding the kind hides every wait")
+    bbdismiss.set_hidden([])
+
+    # The notification.
+    ok(bbnotify.default()["events"]["noupload"] is False and bbnotify.default()["events"]["stale"] is True,
+       "the notification is off unless it is turned on")
+    _conf_kept = bbnotify.CONF
+    bbnotify.CONF = os.path.join(_UP, "notify.json")
+    with open(bbnotify.CONF, "w") as fh:
+        json.dump({"endpoints": [], "events": {"stale": True, "stalled": True}}, fh)
+    ok(bbnotify.load()["events"]["noupload"] is False, "also for settings saved before it existed")
+    ok(bbnotify.validate({"events": {"noupload": True}})["events"]["noupload"] is True, "and it can be turned on")
+    bbnotify.CONF = _conf_kept
+    _nc_kept, NCONF = NCONF, dict(NCONF, events=dict(NCONF["events"], noupload=True, stalled=True))
+    _q = lambda n: {"health": [{"kind": "noupload", "key": "noupload:%d" % n}]}
+    _titles = lambda *seen: [[t for t, _ in g] for g in _events(*seen)]
+    _said = _events((_q(5), "OK", 1), (_q(5), "OK", 1), ({}, "OK", 1), (_q(9), "OK", 1))
+    ok([len(g) for g in _said] == [1, 0, 1, 1] and "three hours" in _said[0][0][1]
+       and _said[2][0][1].startswith("The wait has ended. ") and "another warning" in _said[2][0][1],
+       "it is sent once a wait, and once when that ends: %r" % _said)
+    _stall = (({}, "HANG 25 min", 1, _UP_NOW), (_q(5), "HANG 180 min", 1, _UP_NOW + 3 * _H), (_q(5), "OK", 1, _UP_NOW + 4 * _H),
+              (_q(5), "OK", 1, _UP_NOW + 7 * _H - 1))
+    _got = _titles(*_stall, (_q(5), "OK", 1, _UP_NOW + 7 * _H), (_q(5), "OK", 1, _UP_NOW + 9 * _H))
+    ok(_got == [["Backup stalled"], [], ["Backup stalled cleared"], [], ["Nothing uploaded for three hours"], []],
+       "a stall being reported holds it back, and for three hours after it clears: %r" % _got)
+    _got = _titles(*_stall, ({}, "OK", 1, _UP_NOW + 7 * _H), (_q(9), "OK", 1, _UP_NOW + 10 * _H))
+    ok(_got[4:] == [[], ["Nothing uploaded for three hours"]], "a wait that ended in that time is never sent: %r" % _got)
+    # What the version before this one left, with the wait marked as covered.
+    _titles()
+    _old = dict(bbnotify._state_load()["conditions"], stalled=False, noupload=False, noupload_covered=5)
+    _old.pop("stall_cleared", None)
+    with open(bbnotify.STATE, "w") as fh:
+        json.dump({"conditions": _old}, fh)
+    bbnotify._state_mem.clear()
+    _got = [t for _, t, _ in bbnotify.observe(dict(_api(False), **_q(5)), NCONF, deliver=lambda *a: None)]
+    ok(_got == ["Nothing uploaded for three hours"], "an older state file loads: %r" % _got)
+    _got = _titles((_q(5), "OK", 1), (_q(5), "HANG 25 min", 1), (_q(5), "OK", 1), ({}, "OK", 1))
+    ok(_got == [["Nothing uploaded for three hours"], ["Backup stalled"], ["Backup stalled cleared"],
+                ["Nothing uploaded for three hours cleared"]], "one sent before the stall is not taken back by it: %r" % _got)
+    NCONF = _nc_kept
+    bbnotify._state_mem.clear()
+finally:
+    for _n, _v in _no_kept.items():
+        setattr(bbdata, _n, _v)
+    bbconfig._cache, bbdismiss.STORE, bbdismiss._cache = _no_cache, _no_store, None
+
+# Through gather(): the bytes going out count only while a push runs.
+_no_args = []
+_no_real, bbdata.no_upload_since = bbdata.no_upload_since, lambda o, kinds, moving, now: _no_args.append(
+    (moving, "uploaded" in o, "inherit" in o, "scan" in o, "pause" in o)) or (_now_s - 4 * 3600)
+_kept_time, _kept_text, _log = _clock[0], _log, []
+try:
+    for _slot_now in (("D:\\a.bin", "s"), None):
+        _fresh()
+        _prev = None
+        for _i in range(8):
+            _got = _gather(_slot_now, prev=_prev, tx=_i * 2 * _MB)
+            _prev = _got["_tx"]
+    ok(_no_args[7] == (True,) * 5 and _no_args[15] == (False,) + (True,) * 4, "a poll hands over all it needs: %r" % _no_args[7::8])
+    ok(_got["noupload_since"] == _now_s - 4 * 3600 and any(k == "noupload" for k, _ in _got["health"]), "and the warning is in its health list")
+finally:
+    bbdata.no_upload_since = _no_real
+    _fresh()
+    _clock[0], _log = _kept_time, _kept_text
+
+# And the whole way, with the real verdict on what a poll really hands over.
+_no_kept = {n: getattr(bbdata, n) for n in ("LOGDIR", "UPLOADS", "UPLOADS_OWNER", "_uploads", "signed_in",
+                                            "FLISTS", "PAUSEINFO", "scan_progress")}
+_kept_time, _kept_text, _log = _clock[0], _log, []
+try:
+    _fresh()
+    bbdata.LOGDIR, bbdata.UPLOADS, bbdata.UPLOADS_OWNER = _UPLOG, os.path.join(_UP, "record"), True
+    bbdata.signed_in = lambda: True
+    bbdata.PAUSEINFO, bbdata.FLISTS = os.path.join(FIX, "no-pause.xml"), os.path.join(FIX, "no-lists")
+    os.makedirs(bbdata.FLISTS, exist_ok=True)
+    _upwipe()
+    _client_says()
+    _warned = lambda: "noupload" in dict(_gather()["health"])
+
+    def _waited():
+        bbdata._uploads["since"] = int(_clock[0]) - 4 * _H
+        return _warned()
+    _warned()
+    ok(_waited(), "a poll of a backup with files waiting warns: %r" % bbdata._uploads)
+    ok(bbdata._uploads["since"] == int(_clock[0]) - 4 * _H - 2, "and the wait is the one on record")
+    with open(bbdata.PAUSEINFO, "w") as fh:
+        fh.write('<x pauseuntil_gmt_millis="%d" pauseuntil_reason="action_pause_backup" />' % ((_clock[0] + 900) * 1000))
+    ok(not _warned() and bbdata._uploads["since"] == int(_clock[0]), "the client's pause file ends it, and starts the wait again")
+    os.unlink(bbdata.PAUSEINFO)
+    ok(_waited(), "it is back three hours after the pause")
+    for _n, _t in (("topdirs.xml.future", 'numtopdirs="28" next_to_index="14"'), ("filestats.xml.future", 'everythingnum="1"')):
+        with open(os.path.join(bbdata.FLISTS, _n), "w") as fh:
+            fh.write(_t)
+        os.utime(os.path.join(bbdata.FLISTS, _n), (_clock[0] + 2, _clock[0] + 2))
+    # _gather() says no lister is running, so this says one is.
+    bbdata.scan_progress = lambda live: _no_kept["scan_progress"](True)
+    ok(not _warned() and bbdata._uploads["since"] == int(_clock[0]), "and file lists being made do the same")
+finally:
+    for _n, _v in _no_kept.items():
+        setattr(bbdata, _n, _v)
+    _fresh()
+    _clock[0], _log, bbconfig._cache = _kept_time, _kept_text, _no_cache
+
 
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))

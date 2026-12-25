@@ -193,6 +193,11 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   a daily average. The Status tab lists the last seven days. The figure is what was sent to
   Backblaze, counted from the client's transmit logs. A day with no reading says so. The API has it
   as `uploaded`, and the metrics have the bytes uploaded today.
+- A warning when uploads stop: if files are waiting and nothing has been uploaded for three hours,
+  the pages and `bb-monitor` say so. There is no warning while the backup is paused, scanning, up to
+  date or on a schedule other than continuous. The matching notification is off until you turn it on
+  under **Settings > Warnings and events**. The Status and Monitor tabs also show how long ago the
+  last upload was.
 
 ### Fixed
 

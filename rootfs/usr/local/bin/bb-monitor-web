@@ -178,6 +178,9 @@ WARNING_KINDS = (
                   "after it are not backed up. bb-doctor names the directories.", "scanstop", False),
     ("stale",     "No completed backup",
                   "No pass has completed within the limit set in the client's settings.", "stale", False),
+    ("noupload",  "Nothing uploaded for three hours",
+                  "Files are waiting and the backup is not paused or scanning, but nothing has been sent.",
+                  "noupload", False),
     ("skipped",   "Files skipped", "The client has given up on files.", "skipped", False),
     ("filecheck", "Failed file check", "The client's file check found a problem.", None, False),
     ("licence",   "Licence",
@@ -250,8 +253,8 @@ def fresh_dismissals(snap):
     done, hid = bbdismiss.keys(), bbdismiss.hidden()
     out = dict(snap)
     if out.get("health"):
-        out["health"] = [dict(h, dismissed=h["key"] in done and not h["critical"],
-                              hidden=h["key"] in hid and not h["critical"])
+        out["health"] = [dict(h, dismissed=(h["key"] in done or h["kind"] in hid) and not h["critical"],
+                              hidden=h["kind"] in hid and not h["critical"])
                          for h in out["health"]]
     client = out.get("client")
     if client and client.get("selection_notices"):
@@ -262,11 +265,12 @@ def fresh_dismissals(snap):
     return out
 
 
-def health_entries(pairs):
+def health_entries(pairs, since=None):
     """The health list as both the page and the API carry it.
 
     The key is the kind, because a health warning is raised once for the whole
-    container. There is one freeze and one licence. Only the selection warnings
+    container. There is one freeze and one licence. The one for no uploads has
+    `since` in its key as well: see bbdismiss.health_key(). Only the selection warnings
     need a subject in the key, and they travel separately, under the client
     reading, because that is where the drive they name already is.
     """
@@ -275,11 +279,14 @@ def health_entries(pairs):
     # A critical kind reads as not dismissed whatever the store says. The
     # dismiss route refuses it now, and a record from before it did must not
     # keep a freeze off the page.
-    return [{"kind": k, "text": t, "key": k,
-             "dismissed": k in done and k not in CRITICAL,
-             "hidden": k in hid and k not in CRITICAL,
-             "critical": k in CRITICAL}
-            for k, t in client_health(pairs)]
+    out = []
+    for k, t in client_health(pairs):
+        key = bbdismiss.health_key(k, since)
+        out.append({"kind": k, "text": t, "key": key,
+                    "dismissed": (key in done or k in hid) and k not in CRITICAL,
+                    "hidden": k in hid and k not in CRITICAL,
+                    "critical": k in CRITICAL})
+    return out
 
 
 def strip_client_dirs(client):
@@ -363,7 +370,7 @@ def snapshot_to_json(d):
                    "size_str": human(d["scan"]["bytes"]) if d["scan"]["bytes"] else None}
                   if d.get("scan") else None),
         "perf": d.get("perf"),
-        "health": health_entries(d.get("health")),
+        "health": health_entries(d.get("health"), d.get("noupload_since")),
         "upload_success": d.get("upload_success"),
         # Raw counts, not a drawn chart. The page scales the bars to its
         # tallest day, and the day strings are already display-ready.
@@ -452,7 +459,8 @@ def uploaded_words(u):
             time.strftime("%a %d %b", time.strptime(r["day"], "%Y%m%d"))
         rows.append({"label": label, "size_str": size(r["bytes"]), "partial": r["partial"]})
     return {"days": rows, "total_str": size(u["total_bytes"]), "average_str": size(u["average_bytes"]),
-            "average_days": u["average_days"], "catching_up": u["catching_up"]}
+            "average_days": u["average_days"], "catching_up": u["catching_up"],
+            "last_str": eta_str(max(1, time.time() - u["last_at"])) if u["last_at"] else None}
 
 
 # The palettes, once, spliced into every page at import time so a theme chosen
@@ -2396,6 +2404,9 @@ function renderNotices(j){
       'update the payment details on the account. The client picks it up on its own afterwards.';
     else if(h.kind === 'filecheck') extra = ' Run bb-doctor from the ' + tools + '.';
     else if(h.kind === 'stale') extra = ' The client has not finished a pass within the limit set in its settings.';
+    else if(h.kind === 'noupload') extra = ' The backup is not paused, scanning or in quiet hours.' +
+      ' Open the desktop to see what the client says, and run bb-doctor from the ' + tools +
+      '. This clears at the next upload.';
     else if(h.kind === 'lostlock') extra = ' Every pass aborts at the transmit step once its file list is built, ' +
       'and the next one a few minutes later does the same, while large files keep uploading through the other ' +
       'path so the rest of the page looks normal. Seen with Backblaze client 10.0.3.1075 under an unpatched Wine, ' +
@@ -2555,7 +2566,8 @@ function renderUploaded(u){
         (r.size_str == null ? '<span class="dim">no reading</span>' : esc(r.size_str)) +
         (r.partial ? ' <span class="dim">(partly seen)</span>' : '') + '</td></tr>';
     }).join('') + '</tbody></table>' +
-    '<p style="margin:8px 0 0">' + (u.total_str == null ? '' : '<strong>Last 7 days:</strong> ' + esc(u.total_str) + '. ') +
+    '<p style="margin:8px 0 0">' + (u.last_str == null ? '' : '<strong>Last upload:</strong> ' + esc(u.last_str) + ' ago. ') +
+    (u.total_str == null ? '' : '<strong>Last 7 days:</strong> ' + esc(u.total_str) + '. ') +
     (u.average_str == null ? '' : '<strong>Daily average:</strong> ' + esc(u.average_str) + ', over ' +
       (many ? 'the ' + esc(u.average_days) + ' whole days' : 'the one whole day') + ' before today.') + '</p>' +
     '<p class="dim" style="margin:8px 0 0">' +
@@ -3133,7 +3145,7 @@ def api_v1_payload(d):
         "scan": {"dirs_done": sc.get("dirs_done"), "dirs_total": sc.get("dirs_total"),
                  "pct": round(sc["pct"], 2) if sc.get("pct") is not None else None,
                  "files": sc.get("files"), "bytes": sc.get("bytes")} if sc else None,
-        "health": health_entries(d.get("health")),
+        "health": health_entries(d.get("health"), d.get("noupload_since")),
         "skipped_files": d.get("skipped"),
         # The counts above say how many were given up on, and this names them. It
         # is kept at the top level instead of under "files" because it answers a
@@ -3502,6 +3514,8 @@ def metrics_text(api):
     g("upload_retries_today", up.get("retried_attempts"), "Attempts a vault turned away today")
     g("uploaded_today_bytes", (api.get("uploaded") or {}).get("today_bytes"),
       "Bytes uploaded since local midnight, from the transmit logs")
+    g("last_upload_timestamp_seconds", (api.get("uploaded") or {}).get("last_at"),
+      "When an upload last finished, epoch seconds")
     g("compress_saved_bytes", api.get("compress_saved_bytes"), "Bytes saved by compression")
     g("last_backup_days", api.get("last_backup_days"), "Days since a backup pass completed")
     return "\n".join(out) + "\n"
@@ -3933,13 +3947,13 @@ var STAT_ITEMS = [
   ['Progress', [['backup','Backup total'],['drives','Per drive'],['remaining','Files remaining'],
                 ['first','First backup'],['since','Backing up since'],['composition','What it is made of'],
                 ['encrypted','Encryption']]],
-  ['Today', [['uploads','Uploads today'],['week','Last seven days'],['sent','Uploaded per day'],['today','Today in one line'],
+  ['Today', [['uploads','Uploads today'],['week','Last seven days'],['sent','Uploaded per day'],['lastup','Last upload'],['today','Today in one line'],
              ['compression','Compression saved'],['clientest','Client estimate']]],
   ['System', [['mem','Memory'],['swap','Swap']]]
 ];
 var STAT_PRESETS = {
   minimal: ['state','rate','inherit','backup'],
-  normal: ['state','rate','threads','rtt','session','scan','inherit','backup','remaining','first','uploads','sent','today','mem','swap'],
+  normal: ['state','rate','threads','rtt','session','scan','inherit','backup','remaining','first','uploads','sent','lastup','today','mem','swap'],
   everything: null      // null means every item there is
 };
 var STAT_ALL = STAT_ITEMS.reduce(function(a, g){ return a.concat(g[1].map(function(i){ return i[0]; })); }, []);
@@ -4444,6 +4458,8 @@ async function tick(){
                   '</span>' : ''],
         ['week', uploadStripHtml(d.upload_history)],
         ['sent', sentHtml(d.uploaded)],
+        ['lastup', d.uploaded && d.uploaded.last_str != null ? '<span class="stat" title="Since a push last ' +
+                  'finished, from the transmit logs.">Last upload: ' + esc(d.uploaded.last_str) + ' ago</span>' : ''],
         ['today', todayHtml(d)],
         ['compression', d.compress_saved ? '<span class="stat dim">Compression saved: '+esc(d.compress_saved)+'</span>' : ''],
         ['clientest', d.perf ? '<span class="stat dim" title="Measured by the Backblaze client itself. ' +
@@ -5655,7 +5671,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/manage/notices/dismiss":
             # The key is checked in bbdismiss against a pattern that admits only
-            # a bare kind or one drive, so nothing from the
+            # a bare kind, one drive or one wait, so nothing from the
             # request reaches a file name however it is spelt. The text is
             # stored only so the Settings list can say what was dismissed.
             key = str(body.get("key") or "")
