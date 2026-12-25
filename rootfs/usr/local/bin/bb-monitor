@@ -370,8 +370,8 @@ def draw(scr,d,st):
             add("PROGRESS","remaining",txt([("Files Remaining: ",NORM),("{:,}".format(fr),NORM)]
                               +([(" (avg %s)"%human(rs["avg_remaining"]),NORM)] if rs else [])))
         eta_secs=b.get("eta_seconds"); ed=eta_date(eta_secs)
-        # eta_trend compares today's moving-average estimate with yesterday's. A
-        # smaller ETA (direction "improving") reads as "better", a larger one
+        # eta_trend compares today's estimated finish with yesterday's. An
+        # earlier one (direction "improving") reads as "better", a later one
         # ("worsening") as "slower". It is said in words, not colour, since
         # note2 always draws in NORM (see gauge()) and has no severity colour.
         trend=d.get("eta_trend"); trend_txt=""

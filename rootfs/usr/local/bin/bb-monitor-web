@@ -2710,7 +2710,7 @@ def api_v1_payload(d):
 
     recent = []
     for r in (d.get("recent") or []):
-        row = {"name": r["name"], "time": r["t"], "chunked": bool(r["chunked"])}
+        row = {"id": r["id"], "name": r["name"], "time": r["t"], "chunked": bool(r["chunked"])}
         if r["chunked"]:
             row.update(parts={"done": min(r["done"], r["total"]), "total": r["total"]},
                        bytes=r["bytes"], seconds=max(0, r["last"] - r["first"]))

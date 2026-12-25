@@ -14,9 +14,10 @@
 # checked, not as uploaded. A multi-part row is keyed by name alone: its time
 # stamp moves on with every part and its byte count is cumulative, so keying it
 # by (name, time) made every part a new file carrying the whole running total,
-# and a day of large files summed to ten times what was sent. Rate, threads, memory and swap are means over the
-# samples taken while uploading. A long spell gets a line every hour so a day of
-# uploading is not one line at the end of it.
+# and a day of large files summed to ten times what was sent. Where the row has
+# an id that is the key: two files can share a name, and a second. Rate, threads,
+# memory and swap are means over the samples taken while uploading. A long spell
+# gets a line every hour so a day of uploading is not one line at the end of it.
 
 import time
 
@@ -80,6 +81,9 @@ class Timeline:
             self.last_state = state
         added += self._track(api, state, now)
         self.entries += added
+        # A summary is stamped with the end of its spell, which is a minute back.
+        if added:
+            self.entries.sort(key=lambda r: r["at"])
         while self.entries and now - self.entries[0]["at"] > KEEP:
             self.entries.pop(0)
         return added
@@ -90,6 +94,8 @@ class Timeline:
 
     @staticmethod
     def _key(r):
+        if r.get("id") is not None:
+            return r["id"]
         # One row per multi-part file, whatever its time stamp says this poll.
         if r.get("chunked"):
             return (r.get("name"), None)
@@ -129,6 +135,9 @@ class Timeline:
                         continue
                     nbytes -= p["before"][key]
                 if r.get("dedup"):
+                    # The report can name the file a poll or two after its row
+                    # was counted as sent.
+                    p["rows"].pop(key, None)
                     p["held"].add(key)
                     continue
                 # Latest figure wins: a multi-part row's bytes grow as parts land.
