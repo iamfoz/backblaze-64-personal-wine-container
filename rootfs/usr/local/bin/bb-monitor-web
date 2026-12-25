@@ -4430,6 +4430,11 @@ class Handler(BaseHTTPRequestHandler):
         self._cors(urlsplit(self.path).path)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
+        # nginx buffers a proxied response until it is complete, and this one
+        # never is: through port 5800 a consumer received nothing at all, not
+        # even the status line. This header turns buffering off for this
+        # response alone.
+        self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
