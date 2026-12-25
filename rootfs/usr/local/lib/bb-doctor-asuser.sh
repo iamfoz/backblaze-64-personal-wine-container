@@ -29,8 +29,13 @@ if [ "$(id -u 2>/dev/null)" = 0 ] && [ -z "${BB_DOCTOR_DROPPED:-}" ]; then
         # The guard is set before the exec so a failure inside the re-run cannot
         # loop back here. HOME follows the client's, in case a check ever needs it.
         export BB_DOCTOR_DROPPED=1 HOME=/config
+        # The client also runs with the groups in SUP_GROUP_IDS, and a share can be
+        # readable through one of them alone. Empty entries and group 0 are left
+        # out, as the base image does for the client.
+        _ts="$(printf '%s' "${SUP_GROUP_IDS:-}" | tr -d ' ' | tr ',' '\n' | grep -E '^0*[1-9][0-9]*$' | tr '\n' ',')"
+        if [ -n "$_ts" ]; then _ts="--groups=${_ts%,}"; else _ts="--clear-groups"; fi
         if command -v setpriv >/dev/null 2>&1; then
-            exec setpriv --reuid="$_tu" --regid="$_tg" --clear-groups -- "$0" "$@"
+            exec setpriv --reuid="$_tu" --regid="$_tg" "$_ts" -- "$0" "$@"
         elif command -v su-exec >/dev/null 2>&1; then
             exec su-exec "${_tu}:${_tg}" "$0" "$@"
         fi

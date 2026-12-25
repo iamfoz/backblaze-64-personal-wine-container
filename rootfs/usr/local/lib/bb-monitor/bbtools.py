@@ -42,14 +42,15 @@ TOOLS = {
                 "does": "Repairs missing drive links and control panel images, the file "
                         "that gets Backblaze's updater past its Windows version check, a "
                         "drive's identity file, a stopped service, a stuck upload and a "
-                        "stale four-hour lock. Never touches backup state, and skips "
-                        "anything it is not sure of.",
+                        "stale four-hour lock. Skips anything it is not sure of.",
                 # Shown before a run with this option. It names what can change,
                 # in plain words, every time.
                 "confirm": "This can change files in the Wine prefix and Backblaze's "
                            "identity file on a drive, delete a stale lock file, start the "
                            "Backblaze service again and stop a stuck upload. bb-doctor only "
-                           "repairs what it has already judged safe. Run the repair?",
+                           "repairs what it has already judged safe. If you have put a "
+                           "different disk at a letter that was already backed up, do not "
+                           "run it. Run the repair?",
             },
         },
         # Exit codes in words. bb-doctor exits 1 when it finds a problem, which

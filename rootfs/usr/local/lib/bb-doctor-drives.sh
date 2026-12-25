@@ -9,9 +9,9 @@
 # Nothing reported either, and both can be found quickly, before the client
 # fails on them.
 #
-# Nothing here is repaired. The first is the user's files on their share. The
-# second is the identity of their backup. The wrong repair to either costs more
-# than the fault.
+# The first is the user's files on their share, and is never repaired here. The
+# second is the identity of their backup, and is changed only under --fix, only
+# to a value the client itself recorded, and with the previous stamp kept.
 
 echo "Source drives"
 _drives=0
@@ -87,8 +87,8 @@ for _link in "${PREFIX}dosdevices"/[d-z]:; do
     for _e in "$_root"/* "$_root"/.[!.]*; do
         [ -e "$_e" ] || continue
         case "$(basename "$_e")" in .bzvol) continue ;; esac
+        [ "$_seen" -ge 40 ] && break
         _seen=$((_seen+1))
-        [ "$_seen" -gt 40 ] && break
         if [ -d "$_e" ]; then
             { [ -r "$_e" ] && [ -x "$_e" ]; } || _unreadable="${_unreadable}${_e}
 "
@@ -268,8 +268,9 @@ for _link in "${PREFIX}dosdevices"/[d-z]:; do
     # by the list: the id is known under another letter (the mapping moved), the
     # list has a different id for this letter (another install stamped the
     # drive, or an inherit brought a different record), or the list has nothing
-    # for this letter at all (the client never owned it). Not repaired here: the
-    # id is the backup's identity, and the wrong change starts the drive over.
+    # for this letter at all (the client never owned it). Only the second is
+    # repaired, and only under --fix: the id is the backup's identity, and the
+    # wrong change starts the drive over.
     _vol="${_root}/.bzvol"
     _idf="${_vol}/bzvol_id.xml"
     _vols="${BZ}/bzvolumes.xml"
@@ -317,7 +318,7 @@ for _link in "${PREFIX}dosdevices"/[d-z]:; do
             if [ -n "$_hg" ] && [ -n "$_mine" ] && [ "$_hg" != "$_mine" ]; then
                 if [ "$FIX" = 1 ]; then
                     if _stamp_repair "$_idf" associated_hguid "$_mine"; then
-                        OK "${_letter}: repaired: the stamp now carries this install's computer identity. The previous stamp is kept beside it"
+                        FIXED "${_letter}: set associated_hguid in the drive's stamp to this install's computer identity. The previous stamp is kept beside it"
                         NOTE "restart the container so the client re-reads it."
                     else
                         BAD "${_letter}: could not repair ${_idf}: not laid out the way the client writes it, or not writable. Nothing changed"
@@ -339,8 +340,8 @@ for _link in "${PREFIX}dosdevices"/[d-z]:; do
         else
             if [ -n "$_known" ] && [ "$FIX" = 1 ]; then
                 if _stamp_repair "$_idf" vguid "$_known"; then
-                    OK "${_letter}: repaired: vguid set to ${_known}, the client's record for this drive. The previous stamp is kept beside it"
-                    NOTE "restart the container so the client re-reads it."
+                    FIXED "${_letter}: set vguid in the drive's stamp to the client's record for this letter. The previous stamp is kept beside it"
+                    NOTE "it was ${_id} and is now ${_known}. Restart the container so the client re-reads it."
                 else
                     BAD "${_letter}: could not repair ${_idf}: not laid out the way the client writes it, or not writable. Nothing changed"
                 fi
@@ -350,6 +351,7 @@ for _link in "${PREFIX}dosdevices"/[d-z]:; do
                 NOTE "inherit brought a different record. Re-run with --fix to set vguid in ${_idf} to that id and"
                 NOTE "keep the existing backup of this drive. The previous stamp is kept beside it. Never delete .bzvol:"
                 NOTE "Backblaze removes the drive's backed-up files when it goes."
+                NOTE "If this is not the disk that was backed up as ${_letter}:, do not use --fix: map it to a letter of its own."
             else
                 WARN "${_letter}: the client does not recognise this drive's identity (${_id} is not in bzvolumes.xml)"
                 NOTE "the client has no record of a drive at ${_letter}: at all. Untick and re-tick it in the client's"

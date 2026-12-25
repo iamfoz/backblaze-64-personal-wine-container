@@ -54,6 +54,19 @@ EOT
 inside(){ BB_MOUNTS_FILE="$FX/pool" sh -c '. "$1"; bb_drive_writable_inside "$2"' _ "$LIB" "$1" | tr '\n' ' '; }
 is "table: datasets left writable inside a read-only drive are found, and nothing else" "$(inside /drive_d)" "photos tv shows "
 
+# The table writes a space in a path as \040, and a backslash as \134.
+cat > "$FX/spaces" <<'EOT'
+overlay / overlay rw 0 0
+/dev/sdc1 /mnt/my\040disk ext4 ro 0 0
+/dev/sdc2 /mnt/my\040disk/.bzvol ext4 rw 0 0
+/dev/sdc3 /mnt/my\040disk/sub\040folder ext4 rw 0 0
+/dev/sdd1 /mnt/back\134040slash ext4 ro 0 0
+EOT
+is "table: a drive with a space in its path" "$(mode "/mnt/my disk" "$FX/spaces")" ro
+is "table: and its .bzvol" "$(mode "/mnt/my disk/.bzvol" "$FX/spaces")" rw
+is "table: a drive with a backslash in its path" "$(mode '/mnt/back\040slash' "$FX/spaces")" ro
+is "table: a folder left writable inside one with a space" "$(BB_MOUNTS_FILE="$FX/spaces" sh -c '. "$1"; bb_drive_writable_inside "$2"' _ "$LIB" "/mnt/my disk")" "sub folder"
+
 # ---- the drives -------------------------------------------------------------------
 # d ordinary, new          e read-only with .bzvol       f read-only, no .bzvol
 # g read-only, old .bzvol  h .bzvol owned by another     i root owned by another

@@ -2,10 +2,11 @@
 # Checks the container for the faults seen in this project and repairs the ones
 # that are safe to repair.
 #
-# Repairs are idempotent and never touch backup state. Where the diagnosis is
-# ambiguous the repair is skipped and only reported: a wrong repair costs more
-# than a missed one. Some of these repairs also run at container start, so
-# running them here avoids a restart mid-backup.
+# Repairs are idempotent. The only one that touches backup state is a drive's
+# identity file, which is copied first. Where the diagnosis is ambiguous the
+# repair is skipped and only reported: a wrong repair costs more than a missed
+# one. Some of these repairs also run at container start, so running them here
+# avoids a restart mid-backup.
 set -u
 
 usage() {
@@ -82,6 +83,21 @@ wineserver_fds() {
         echo "$_n $_l $_s"
         return 0
     done
+}
+
+# "wine net stop bzserv" or "start", given a time limit in seconds. Bounded: a
+# Wine helper can hang on start-up, and the doctor must not sit behind it the way
+# the service watch once did.
+bzserv_net() {
+    env PATH="/opt/wine/bin:${PATH}" WINEPREFIX="$PREFIX" WINEDEBUG=-all HOME=/config \
+        timeout -k 10 "$1" setsid wine net "$2" bzserv >/dev/null 2>&1
+}
+
+# Whether bzserv is running, allowing it ten seconds to appear.
+bzserv_came_up() {
+    n=0
+    while [ "$n" -lt 10 ] && ! proc_match "bzserv.exe"; do sleep 1; n=$((n+1)); done
+    proc_match "bzserv.exe"
 }
 
 # One process, by pid. A function so the test suite can stand in for it.
@@ -263,13 +279,8 @@ if [ -f "${BBDIR}/bzserv.exe" ]; then
         if proc_match "bzserv.exe"; then
             OK "the Backblaze service (bzserv) is running"
         elif [ "$FIX" = 1 ]; then
-            # Bounded: a Wine helper can hang on start-up, and the doctor must
-            # not sit behind it the way the service watch once did.
-            env PATH="/opt/wine/bin:${PATH}" WINEPREFIX="$PREFIX" WINEDEBUG=-all HOME=/config \
-                timeout -k 10 120 setsid wine net start bzserv >/dev/null 2>&1
-            n=0
-            while [ "$n" -lt 10 ] && ! proc_match "bzserv.exe"; do sleep 1; n=$((n+1)); done
-            if proc_match "bzserv.exe"; then
+            bzserv_net 120 start
+            if bzserv_came_up; then
                 FIXED "started the Backblaze service (bzserv) - the next pass starts within a minute"
             else
                 BAD "the Backblaze service (bzserv) is not running and would not start - see bzlogs/bzserv"
@@ -371,20 +382,25 @@ MEMINFO=/proc/meminfo
 CG_EVENTS=/sys/fs/cgroup/memory.events
 PRESSURE=/sys/fs/cgroup/memory.pressure
 [ -r "$PRESSURE" ] || PRESSURE=/proc/pressure/memory
-mt="$(awk '/MemTotal/{printf "%d", $2/1048576}' "$MEMINFO" 2>/dev/null)"
-st="$(awk '/SwapTotal/{printf "%d", $2/1048576}' "$MEMINFO" 2>/dev/null)"
-sf="$(awk '/SwapFree/{printf "%d", $2/1048576}' "$MEMINFO" 2>/dev/null)"
-ma="$(awk '/MemAvailable/{printf "%d", $2/1048576}' "$MEMINFO" 2>/dev/null)"
-BIG_RAM=16
+# In MB, and to the nearest GB only when printed. The kernel keeps some memory
+# back, so a 16 GB host reports 15.3 to 15.6 GB, which in whole GB was 15 and
+# read as a small host. Swap under 1 GB read as none.
+mt="$(awk '/MemTotal/{printf "%d", $2/1024}' "$MEMINFO" 2>/dev/null)"
+st="$(awk '/SwapTotal/{printf "%d", $2/1024}' "$MEMINFO" 2>/dev/null)"
+sf="$(awk '/SwapFree/{printf "%d", $2/1024}' "$MEMINFO" 2>/dev/null)"
+ma="$(awk '/MemAvailable/{printf "%d", $2/1024}' "$MEMINFO" 2>/dev/null)"
+BIG_RAM=15000
+as_gb() { if [ "$1" -lt 1024 ]; then echo "$1 MB"; else echo "$(( ($1 + 512) / 1024 )) GB"; fi; }
 if [ -n "${mt:-}" ]; then
+    ram="$(as_gb "$mt")"; swap="$(as_gb "${st:-0}")"
     if [ "$mt" -ge "$BIG_RAM" ]; then
-        OK "${mt} GB host RAM"
-        if [ "${st:-0}" -gt 0 ]; then OK "${st} GB swap available"
+        OK "${ram} host RAM"
+        if [ "${st:-0}" -gt 0 ]; then OK "${swap} swap available"
         else INFO "no swap; the client's passes peak at 4 to 6 GB, which this host absorbs without it"; fi
     elif [ "${st:-0}" -gt 0 ]; then
-        OK "${mt} GB host RAM, with ${st} GB swap to absorb the peaks"
+        OK "${ram} host RAM, with ${swap} swap to absorb the peaks"
     else
-        WARN "${mt} GB host RAM and no swap - a memory peak becomes an out-of-memory kill, and that kill leaves the stale lock behind"
+        WARN "${ram} host RAM and no swap - a memory peak becomes an out-of-memory kill, and that kill leaves the stale lock behind"
     fi
 fi
 # Pressure, whatever the size. oom_kill in memory.events counts processes of
@@ -407,7 +423,7 @@ case "$pf" in ''|*[!0-9]*) pf=0 ;; esac
 if [ "$pf" -ge 10 ]; then
     WARN "memory pressure: every task stalled on memory for $((pf / 10)).$((pf % 10))% of the last five minutes"
 fi
-if [ "${st:-0}" -gt 0 ] && [ "${sf:-0}" -le $(( st / 4 )) ] && [ "${ma:-99}" -lt 1 ]; then
+if [ "${st:-0}" -gt 0 ] && [ "${sf:-0}" -le $(( st / 4 )) ] && [ "${ma:-99999}" -lt 1024 ]; then
     WARN "swap is three quarters used with under 1 GB of RAM available - the next peak has nowhere to go"
 fi
 set -- $(wineserver_fds)
@@ -417,10 +433,20 @@ if [ "${2:-0}" -gt 0 ]; then
         WARN "wineserver has $1 of $2 files open (${_fpct}%) - at the limit nothing in the prefix can open a file"
         [ "${3:-0}" -gt $(( ${1:-0} / 2 )) ] && NOTE "$3 of them are on Backup.sql: client 10.0.3.1075 leaks a handle on it every few seconds (issue #13)."
         if [ "$FIX" = 1 ]; then
-            timeout -k 10 60 setsid wine net stop bzserv >/dev/null 2>&1; sleep 3
-            timeout -k 10 120 setsid wine net start bzserv >/dev/null 2>&1; sleep 10
-            set -- $(wineserver_fds)
-            FIXED "restarted bzserv to release leaked file handles - wineserver now has ${1:-?} open"
+            bzserv_net 60 stop; sleep 3
+            bzserv_net 120 start; sleep 10
+            # A stop that failed leaves the old bzserv running with its handles,
+            # so the count has to fall as well.
+            if ! bzserv_came_up; then
+                BAD "bzserv did not come back after being restarted to release leaked file handles, so no backup pass can start - restart the container"
+            else
+                set -- $(wineserver_fds)
+                if [ "${2:-0}" -gt 0 ] && [ $(( $1 * 100 / $2 )) -lt 75 ]; then
+                    FIXED "restarted bzserv to release leaked file handles - wineserver now has $1 open"
+                else
+                    BAD "restarting bzserv did not release the file handles - wineserver now has ${1:-an unknown number} open. Restart the container"
+                fi
+            fi
         else
             NOTE "re-run with --fix to restart bzserv, which releases them. The watchdog does this automatically at 85%."
             NOTE "pinning BACKBLAZE_VERSION=10.0.1.1069 avoids the leak altogether."
@@ -542,10 +568,11 @@ if [ -n "$_sc_logs" ]; then
         esac
         _sc_path="${PREFIX}dosdevices/${_sc_letter}:/${_sc_rel}"
         # A permissions failure is fixed when the container user can read the
-        # directory now. The log line outlives a chown by a day or two. The
-        # client runs as USER_ID (the base image's "app"), 1000 by default.
-        if [ "$_sc_code" = 5 ] && [ -d "$_sc_path" ] && command -v su-exec >/dev/null 2>&1 \
-           && su-exec "${USER_ID:-1000}:${GROUP_ID:-1000}" sh -c 'test -r "$1" && test -x "$1"' _ "$_sc_path" 2>/dev/null; then
+        # directory now. The log line outlives a chown by a day or two. That
+        # user is normally the one asking. Root is only when there was no way to
+        # drop it, and root can read everything, so then nothing is concluded.
+        if [ "$_sc_code" = 5 ] && [ -r "$_sc_path" ] && [ -x "$_sc_path" ] \
+           && { [ "$(id -u)" != 0 ] || [ "${USER_ID:-1000}" = 0 ]; }; then
             _sc_gone=$((_sc_gone+1))
         elif [ -d "$_sc_path" ]; then
             _sc_open=$((_sc_open+1))
