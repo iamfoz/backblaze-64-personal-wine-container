@@ -132,13 +132,19 @@ Both survive a restart. They aren't part of the settings export. All times are i
 
 ## Moving settings to another container
 
-**Settings > Backup and restore** exports the container's own settings to one JSON file: API keys, notifications, quiet hours, warning choices, the automatic recovery switch, the `bb-doctor` options, the drives in `MOUNTPOINTS_AS_DIRS`, the Wine switches, exclusion rules and the client's settings. Importing the file applies them all, so it can turn automatic recovery on. `bb-settings import --only` takes a list of the sections to apply. With a passphrase, the keys and notification addresses go into the file encrypted. Without one they're left out.
+**Settings > Backup and restore** exports the container's own settings to one JSON file: API keys, notifications, quiet hours, warning choices, the automatic recovery switch, the `bb-doctor` options, the drives in `MOUNTPOINTS_AS_DIRS`, the Wine switches, exclusion rules and the client's settings. With a passphrase, the keys and notification addresses go into the file encrypted. Without one they're left out.
+
+To import a file, choose it and select **Check this file**. The page lists what would change in each section, with nothing written yet. Clear the box beside a section to leave it as it is, then select **Import ticked sections**. An import replaces the whole section, so API keys that aren't in the file stop working, and it can turn automatic recovery on. The list says so when that would happen. Tokens, addresses and message templates are only described as changing, never shown.
 
 `bb-settings` does the same from a terminal:
 
 ```bash
 docker exec -it --user app Backblaze64 bb-settings export /config/bb64-settings.json
+docker exec -it --user app Backblaze64 bb-settings preview /config/bb64-settings.json
+docker exec -it --user app Backblaze64 bb-settings import /config/bb64-settings.json
 ```
+
+`--only` takes a list of the sections to check or import, such as `--only quiet_hours,client`. In a terminal, `preview` can't read what the client is set to now, so it lists every client setting in the file.
 
 The file doesn't hold the backup's identity. To move a whole backup to another host, stop the container, copy its `/config` folder, and mount the same drives under the same letters, `.bzvol` folders included. You can also sign in on the new container and choose **Inherit Backup State** in Backblaze's settings window.
 

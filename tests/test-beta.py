@@ -1389,7 +1389,7 @@ _EDITS_JS = r"""
 var fs = require('fs'), els = {}, polls = [], out = {};
 function el(id){
   return els[id] || (els[id] = {id: id, innerHTML: '', textContent: '', value: '', checked: false, hidden: false,
-    style: {}, dataset: {}, children: [], on: {}, classList: {contains: function(){ return false; }},
+    style: {}, dataset: {}, children: [], files: [], on: {}, classList: {contains: function(){ return false; }},
     addEventListener: function(ev, f){ (this.on[ev] = this.on[ev] || []).push(f); },
     fire: function(ev, target){ var t = this; (this.on[ev] || []).forEach(function(f){ f({target: target || t}); }); },
     querySelector: function(){ return null; }, querySelectorAll: function(){ return []; },
@@ -1473,6 +1473,76 @@ if shutil.which("node"):
     ok(_got.get("removed") == [0, False, False], "a window removed and not saved stays removed: %r" % _got.get("removed"))
 else:
     print("SKIP unsaved edits on the Settings page: no node here")
+
+# Warnings and Notifications share one table, a column each. Reading one of them
+# again must leave unsaved boxes in the other's column, and the page's own script
+# runs here to show it.
+_KINDS_JS = _EDITS_JS[:_EDITS_JS.index("(0, eval)(")] + r"""
+// Drawing the table makes its boxes afresh, even from the same text.
+var boxes = [], drawn = '';
+Object.defineProperty(el('kinds'), 'innerHTML', {get: function(){ return drawn; }, set: function(html){
+  drawn = html;
+  boxes = (html.match(/<input[^>]*>/g) || []).map(function(t){
+    return {cls: (/class="([^"]*)"/.exec(t) || [])[1], value: (/value="([^"]*)"/.exec(t) || [])[1], checked: / checked/.test(t)}; });
+}});
+document.querySelectorAll = function(sel){ return boxes.filter(function(b){ return '.' + b.cls === sel; }); };
+function box(cls, value){ return document.querySelectorAll(cls).filter(function(b){ return b.value === value; })[0]; }
+function see(name){ out[name] = [box('.show-key', 'stale').checked, box('.ev-key', 'stale').checked, el('skipped-threshold').value]; }
+function store(hidden, event, from){
+  stored['manage/notices'] = {hidden: hidden, dismissed: [], kinds: [{key: 'stale', label: 'l', does: 'd', event: 'stale'}]};
+  stored['manage/notify'] = {endpoints: [], events: {stale: event}, event_list: [], skipped_threshold: from};
+}
+function edit(show, notify, from){
+  box('.show-key', 'stale').checked = show; box('.ev-key', 'stale').checked = notify; el('skipped-threshold').value = from;
+}
+// Each starts from a page that shows the store, as a visit does.
+function fresh(){ store([], true, 1); xferReload(['notifications', 'warnings']); return settle(); }
+store([], true, 1);
+(0, eval)(fs.readFileSync(0, 'utf8'));
+settle().then(function(){
+  see('first');
+  // The other reading first, on a page with no table yet.
+  NOTICES = NOTIFY = null; NOTICES_JSON = ''; el('kinds').innerHTML = '';
+  return loadNotices().then(loadNotify);
+}).then(function(){
+  see('firstOther'); edit(true, false, 9);
+  store(['stale'], true, 1); xferReload(['warnings']);
+  return settle();
+}).then(function(){ see('warnings'); return fresh(); }).then(function(){
+  edit(false, true, 9); store([], false, 4); xferReload(['notifications']);
+  return settle();
+}).then(function(){ see('notifications'); return fresh(); }).then(function(){
+  edit(true, true, 9); store(['stale'], false, 4); xferReload(['notifications', 'warnings']);
+  return settle();
+}).then(function(){ see('both'); return fresh(); }).then(function(){
+  // The file held what was stored already, so the answer is the last one again.
+  edit(false, false, 9); xferReload(['warnings', 'notifications']);
+  return settle();
+}).then(function(){
+  see('unchanged');
+  // The poll can see the new warnings while a long import is still running.
+  edit(true, false, 9); store(['stale'], true, 1);
+  return poll();
+}).then(function(){ see('polled'); console.log(JSON.stringify(out)); });
+"""
+if shutil.which("node"):
+    _run = subprocess.run(["node", "-e", _KINDS_JS], capture_output=True, text=True, timeout=60,
+                          input="\n".join(re.findall(r"<script>(.*?)</script>", bbweb.SETTINGS_HTML, re.S)))
+    _got = json.loads(_run.stdout) if _run.returncode == 0 and _run.stdout else {}
+    if not _got:
+        print(_run.stderr[-2000:])
+    # Each is [Show, Notify, the skipped files threshold].
+    for _name, _want, _what in (
+            ("first", [True, True, 1], "the table is first drawn from what is stored"),
+            ("firstOther", [True, True, 1], "whichever of the two answers comes first"),
+            ("warnings", [False, False, 9], "importing Warnings alone leaves unsaved notification settings"),
+            ("notifications", [False, False, 4], "importing Notifications alone leaves unsaved Show boxes"),
+            ("both", [False, False, 4], "importing both draws both as stored"),
+            ("unchanged", [True, True, 1], "even when the file held what was stored already"),
+            ("polled", [False, False, 9], "a poll that sees new warnings leaves unsaved notification settings")):
+        ok(_got.get(_name) == _want, "%s: %r" % (_what, _got.get(_name)))
+else:
+    print("SKIP the warnings and events table: no node here")
 
 
 # ---- passes that lose the four-hour lock ---------------------------------------------
@@ -4537,6 +4607,8 @@ try:
     bbdismiss.dismiss("noupload:6", "x")
     ok(bbsettings.export()["sections"]["warnings"]["dismissed"] == {}, "a dismissed wait is not exported")
     _own = bbsettings.export()
+    ok([r["state"] for r in bbsettings.preview(_own)["sections"] if r["section"] == "warnings"] == ["same"],
+       "and the preview has nothing to say about it")
     bbsettings.import_(_own, None, ["warnings"])
     ok("noupload:6" in bbdismiss.load()["keys"], "and importing that file does not bring its warning back")
     _own["sections"]["warnings"]["dismissed"] = {"noupload:7": {"at": 1, "text": "x"}}
@@ -4650,6 +4722,383 @@ finally:
     _fresh()
     _clock[0], _log, bbconfig._cache = _kept_time, _kept_text, _no_cache
 
+# ---- what an import would change, before it changes it --------------------------------
+# The preview reads the same records the import would write, so the two are held
+# to each other here: what it says, that it writes nothing, that a section left
+# out of the choice stays as it was, and that it finds nothing left to say once
+# the file is in. It is shown on a page, so nothing secret may be in it.
+_pv_kept = [(m, n, getattr(m, n)) for m, names in (
+    (bbapi, ("DIR", "KEYS", "LOCK", "SETTINGS")), (bbnotify, ("CONF", "STATE")), (bbquiet, ("CONF",)),
+    (bbdismiss, ("STORE", "_cache")), (bbwine, ("STORE", "MANIFEST", "APPLIED", "CLIENT_VERSION")),
+    (bbrecover, ("STORE", "STATE")), (bbmounts, ("STORE", "APPLIED", "DOSDEVICES")), (bbdoctor, ("STORE",)),
+    (bbexclude, ("FILE",)), (bbconfig, ("available", "cached", "read", "_run", "_cache"))) for n in names]
+_pv_dir = os.path.join(FIX, "xfer-preview")
+os.makedirs(_pv_dir)
+_pv_secrets = ["t0ken-old", "t0ken-new", "us3r", "p4ssw0rd", "h00k-path", "qu3ry-key", "templ4te-key", "s1gn-in",
+               "my passphrase"]
+
+
+def _pv_files():
+    """Every file in the store as (name, bytes, mtime), and the folders' own
+    times, which a temporary file made and removed would move."""
+    out = []
+    for at, _, names in os.walk(_pv_dir):
+        out.append((at, None, os.stat(at).st_mtime_ns))
+        for n in sorted(names):
+            p = os.path.join(at, n)
+            with open(p, "rb") as fh:
+                out.append((p, fh.read(), os.stat(p).st_mtime_ns))
+    return out
+
+
+def _pv_row(got, name):
+    return next(r for r in got["sections"] if r["section"] == name)
+
+
+def _pv_no_wine(args):
+    raise AssertionError("a preview started Wine")
+
+
+try:
+    _point(_pv_dir); _point_recover(_pv_dir)
+    shutil.copy(_src + "/bb64-patches", bbwine.MANIFEST)
+    with open(bbexclude.FILE, "w") as fh:
+        fh.write(_CLIENT_XML)
+    bbapi.set_enabled(True)
+    _k_keep, _s1 = bbapi.create("wall display", ["read"])
+    _k_back, _s2 = bbapi.create("old laptop", ["read"])
+    bbnotify.save({"endpoints": [
+        {"id": "e1", "kind": "ntfy", "label": "phone", "url": "https://us3r:p4ssw0rd@example.invalid/h00k-path?k=qu3ry-key",
+         "auth": "basic", "user": "s1gn-in", "token": "t0ken-new"},
+        {"id": "e2", "kind": "custom", "label": "pager", "url": "https://example.invalid/2",
+         "template": '{"key": "templ4te-key", "m": "{message}"}'},
+        {"id": "e3", "kind": "slack", "label": "team", "url": "https://example.invalid/3"}],
+        "events": {"milestone": False}, "skipped_threshold": 7})
+    bbquiet.save({"enabled": True, "windows": [{"days": [0, 4], "start": "22:00", "end": "07:00"}]})
+    bbdismiss.dismiss("licence", "The licence text"); bbdismiss.set_hidden(["stale"])
+    bbrecover.save(True); bbdoctor.save({"read_depth": 7, "read_until_found": False}); bbmounts.save("m")
+    bbwine.save({"WINE_CASE_CACHE": False})
+    bbexclude.add({"skipFirstCharThenStartsWith": ":\\Media\\", "hasFileExtension": "iso"})
+    bbconfig.available = lambda: True
+    bbconfig._run = _pv_no_wine
+    bbconfig.cached = lambda: {"settings": {"num_backup_threads": "6", "net_auto_throttle": True}}
+    _pv_file = json.loads(json.dumps(bbsettings.export("my passphrase")))
+    _pv_plain = json.loads(json.dumps(bbsettings.export()))
+    _pv_secrets += [_s1, _s2] + [r["hash"] for r in bbapi._read()]
+
+    _got = bbsettings.preview(_pv_file, "my passphrase")
+    ok([r["section"] for r in _got["sections"]] == list(bbsettings.SECTIONS) and
+       all(r["state"] == "same" and not r["changes"] and r["can_apply"] for r in _got["sections"]),
+       "a file that matches says so of every section: %r" % [(r["section"], r["changes"]) for r in _got["sections"] if r["state"] != "same"])
+    ok(len(_pv_row(_got, "api_keys")["kept"]) == 2, "and names the keys that stay")
+
+    # Now make this container differ from the file in every section.
+    bbapi.revoke(_k_back["id"])
+    _k_gone, _s3 = bbapi.create("phone app", ["read", "report"])
+    _pv_secrets += [_s3] + [r["hash"] for r in bbapi._read()]
+    bbapi.set_enabled(False)
+    bbnotify.save({"endpoints": [
+        {"id": "e1", "kind": "ntfy", "label": "phone", "url": "https://example.invalid/other", "auth": "bearer", "token": "t0ken-old"},
+        {"id": "e2", "kind": "custom", "label": "pager", "url": "https://example.invalid/2", "template": '{"m": "{message}"}'},
+        {"id": "e9", "kind": "gotify", "label": "attic", "url": "https://example.invalid/9", "token": "t0ken-old"}]})
+    bbquiet.save({"enabled": False, "windows": [{"days": [1], "start": "01:00", "end": "02:00"}]})
+    bbdismiss.reset(); bbdismiss.set_hidden([]); bbdismiss.dismiss("renewal", "The renewal text")
+    bbrecover.clear(); bbdoctor.save({"read_depth": 3, "read_until_found": True}); bbmounts.save("n")
+    bbwine.save({"WINE_CASE_CACHE": True, "WINE_OFD_LOCKS": False})
+    bbexclude.save([bbexclude.normalise({"endsWith": "\\thumbs.db"})])
+    _pv_client = {"num_backup_threads": "9", "net_auto_throttle": True}
+    bbconfig.cached = lambda: {"settings": dict(_pv_client)}
+
+    _before = _pv_files()
+    _log, sys.stderr = sys.stderr, io.StringIO()
+    try:
+        _got = bbsettings.preview(_pv_file, "my passphrase")
+    finally:
+        _pv_err, sys.stderr = sys.stderr.getvalue(), _log
+    ok(_pv_files() == _before and len(_before) > 9, "a preview leaves every file in the store as it was, bytes and times (%d looked at)" % len(_before))
+    _said = json.dumps(_got) + _pv_err
+    ok(not [s for s in _pv_secrets if s in _said], "and has no token, hash, address, template or passphrase in it: %r"
+       % [s for s in _pv_secrets if s in _said])
+    _lines = {r["section"]: r["changes"] for r in _got["sections"]}
+    ok(all(r["state"] == "changes" for r in _got["sections"]), "every section that differs says so")
+    _is_key = lambda r: '"%s" (%s)' % (r["label"], r["id"])
+    ok(_lines["api_keys"] == ["The API is switched on",
+                              "Stops working: %s, which is not in the file" % _is_key(_k_gone),
+                              "Works again, though it is revoked or expired here: %s, permissions read" % _is_key(_k_back)]
+       and _pv_row(_got, "api_keys")["kept"] == [_is_key(_k_keep)],
+       "the keys that stop, come back and stay are named: %r" % _lines["api_keys"])
+    ok(_lines["notifications"] == [
+        'Endpoint "phone" (ntfy): address changes, token changes, sign-in changes from bearer to basic, user name changes',
+        'Endpoint "pager" (custom): message template changes', 'Endpoint added: "team" (slack)',
+        'Endpoint removed: "attic" (gotify)', "Notify for Milestone: on to off", "Files skipped, send from: 1 to 7"],
+       "the endpoints are described without their values: %r" % _lines["notifications"])
+    ok(_lines["quiet_hours"] == ["Quiet hours: off to on", "Window removed: Tue, 01:00 to 02:00",
+                                 "Window added: Mon Fri, 22:00 to 07:00"], "quiet hours: %r" % _lines["quiet_hours"])
+    ok(_lines["warnings"] == ["Dismissed: The licence text", "No longer dismissed: The renewal text",
+                              "Switched off: No completed backup"], "warnings: %r" % _lines["warnings"])
+    ok(_lines["recovery"] == ["Automatic recovery: following ENABLE_WATCHDOG (off) to on"], "recovery: %r" % _lines["recovery"])
+    ok(_lines["doctor"] == ["Levels searched below each drive: 3 to 7", "Search until a file is found: on to off"],
+       "bb-doctor: %r" % _lines["doctor"])
+    ok(_lines["mountpoints"] == ["Drives: N: to M:"], "datasets: %r" % _lines["mountpoints"])
+    ok(len(_lines["wine"]) == 2 and any(l.endswith(": on to off") for l in _lines["wine"])
+       and any("off to following the variable (" in l for l in _lines["wine"]),
+       "a Wine switch the file does not name goes back to its variable: %r" % _lines["wine"])
+    ok(_lines["exclusions"] == ["Rule removed: ends with \\thumbs.db", "Rule added: folder :\\Media\\, extension iso"],
+       "exclusions: %r" % _lines["exclusions"])
+    ok(_lines["client"] == ["Backup threads: 9 to 6"], "the client's settings that differ, old and new: %r" % _lines["client"])
+    _names = dict(bbsettings.KIND_LABELS, **{k: l for k, l, _, _ in bbnotify.EVENTS})
+    ok(all(_names.get(k) == l for k, l, _, _, _ in bbweb.WARNING_KINDS), "every kind of warning is named as the page names it")
+    bbconfig.cached = lambda: None
+    _row = _pv_row(bbsettings.preview(_pv_file, "my passphrase"), "client")
+    ok("no reading" in _row["notes"][0] and _row["changes"] == ["Backup threads: not known to 6", "Automatic throttle: not known to on"],
+       "with no reading in hand it says so and lists the file's values: %r" % _row)
+    bbconfig.cached = lambda: {"settings": dict(_pv_client)}
+
+    # A file made without a passphrase, and one from a container that differs.
+    _got = bbsettings.preview(_pv_plain)
+    ok(_pv_row(_got, "api_keys")["state"] == "absent" and not _pv_row(_got, "api_keys")["can_apply"]
+       and "without a passphrase" in _pv_row(_got, "api_keys")["skipped"][0], "a file with no keys in it says so")
+    ok(not [l for l in _pv_row(_got, "notifications")["changes"] if "ndpoint" in l] and
+       "existing ones are kept" in _pv_row(_got, "notifications")["notes"][0], "and that the endpoints here stay")
+    _man, bbwine.MANIFEST = bbwine.MANIFEST, _pv_dir + "/none"
+    _xml, bbexclude.FILE = bbexclude.FILE, _pv_dir + "/none"
+    _got = bbsettings.preview(_pv_file, "my passphrase")
+    bbwine.MANIFEST, bbexclude.FILE = _man, _xml
+    ok([_pv_row(_got, n)["state"] for n in ("wine", "exclusions")] == ["skipped"] * 2,
+       "a section that cannot be applied here is not offered as a change")
+
+    # What the import refuses the preview refuses, in the same words, with
+    # nothing from the encrypted part in them.
+    def _says(fn, doc, phrase):
+        try:
+            fn(doc, phrase)
+        except ValueError as exc:
+            return str(exc)
+        return "accepted"
+
+    def _pv_altered(change):
+        doc = json.loads(json.dumps(_pv_file))
+        inner = bbsettings.open_("my passphrase", doc["secrets"])
+        change(doc["sections"], inner)
+        doc["secrets"] = bbsettings.seal("my passphrase", inner)
+        return doc
+    for _what, _doc, _phrase in (
+            ("a wrong passphrase", _pv_file, "my passphrasf"), ("no passphrase", _pv_file, None),
+            ("a bad window", _pv_altered(lambda s, x: s["quiet_hours"].update(windows=[{"days": [9]}])), "my passphrase"),
+            ("a key with a bad time", _pv_altered(lambda s, x: x["api_keys"]["records"][0].update(created="qu3ry-key")), "my passphrase"),
+            ("an endpoint with no scheme", _pv_altered(lambda s, x: x["endpoints"][0].update(url="us3r:p4ssw0rd@h00k-path")), "my passphrase"),
+            ("warnings as a list", _pv_altered(lambda s, x: s["warnings"].update(dismissed=["x"])), "my passphrase")):
+        _one, _two = _says(bbsettings.preview, _doc, _phrase), _says(bbsettings.import_, _doc, _phrase)
+        ok(_one == _two != "accepted" and not [s for s in _pv_secrets if s in _one],
+           "%s is refused alike by both: %r" % (_what, _one))
+    ok(_pv_files() == _before, "with nothing written by any of them")
+    _far = _pv_altered(lambda s, x: x["api_keys"]["records"][0].update(expires=10 ** 30))
+    ok("too far off" in " ".join(_pv_row(bbsettings.preview(_far, "my passphrase"), "api_keys")["changes"]),
+       "an expiry past the end of the calendar is still described")
+    ok(_says(lambda d, p: bbsettings.preview(d, p, ["nope"]), _pv_file, "my passphrase").startswith("unknown sections"),
+       "a section that does not exist is refused")
+
+    # The two routes, over HTTP. Choosing nothing must never mean everything.
+    _httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bbweb.Handler)
+    threading.Thread(target=_httpd.serve_forever, daemon=True).start()
+    _send = lambda path, **body: _post(path, json.dumps(body))
+    _log, sys.stderr = sys.stderr, io.StringIO()
+    try:
+        _st, _got = _send("/manage/settings/preview", doc=_pv_file, passphrase="my passphrase", sections=["doctor"])
+        ok(_st == 200 and [r["section"] for r in _got["sections"]] == ["doctor"], "the route answers for the sections asked about")
+        ok(_send("/manage/settings/preview", doc=_pv_file, passphrase="my passphrase")[1].get("sections", [None])[0]["section"] == "api_keys",
+           "and for all of them when none are named")
+        ok(_send("/manage/settings/preview", doc=_pv_file, passphrase="wrong one")[0] == 400, "a wrong passphrase is a 400")
+        ok(_send("/manage/settings/preview", doc=[1])[0] == 400, "and so is a file that is not one")
+        _c = http.client.HTTPConnection("127.0.0.1", _httpd.server_port, timeout=10)
+        _c.request("POST", "/manage/settings/preview", "{}")
+        ok(_c.getresponse().status == 403, "the preview is guarded like every other POST")
+        _c.close()
+        _st, _got = _send("/manage/settings/import", doc=_pv_file, passphrase="my passphrase", sections=[])
+        ok(_st == 400 and "no sections" in _got.get("error", "") and _pv_files() == _before, "an import of no sections changes nothing: %r" % _got)
+        ok(bbsettings.import_(_pv_file, "my passphrase", [])["applied"] == [] and _pv_files() == _before,
+           "nor does an empty list given to the import itself")
+        _was_quiet = bbquiet.load()
+        _st, _got = _send("/manage/settings/import", doc=_pv_file, passphrase="my passphrase", sections=["doctor"])
+        ok(_st == 200 and _got["applied"] == ["doctor"] and bbquiet.load() == _was_quiet and bbdoctor.load()["read_depth"] == 7,
+           "an import of one section leaves the rest")
+        _pv_err = sys.stderr.getvalue()
+    finally:
+        sys.stderr = _log
+        _httpd.shutdown(); _httpd.server_close()
+    ok(not [s for s in _pv_secrets if s in _pv_err], "the container log holds none of it either")
+
+    # In the terminal.
+    _spec = importlib.util.spec_from_loader("bbsettingscli", SourceFileLoader("bbsettingscli", os.path.join(BETA, "bin", "bb-settings")))
+    _tool = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_tool)
+
+    def _tool_says(*argv):
+        out, before = io.StringIO(), sys.argv
+        sys.argv = ["bb-settings"] + list(argv)
+        try:
+            with contextlib.redirect_stdout(out):
+                _tool.main()
+        except SystemExit as exc:
+            out.write(str(exc))
+        finally:
+            sys.argv = before
+        return out.getvalue()
+    with open(os.path.join(FIX, "pv.json"), "w") as fh:
+        json.dump(_pv_file, fh)
+    with open(os.path.join(FIX, "pv.pass"), "w") as fh:
+        fh.write("my passphrase\n")
+    _args = (os.path.join(FIX, "pv.json"), "--passphrase-file", os.path.join(FIX, "pv.pass"))
+    _before = _pv_files()
+    _said = _tool_says("preview", *_args)
+    ok("Window added: Mon Fri, 22:00 to 07:00" in _said and "bb-doctor (doctor): already the same here" in _said
+       and "Nothing was written." in _said and _pv_files() == _before and not [s for s in _pv_secrets if s in _said],
+       "bb-settings preview says the same and writes nothing")
+    ok("at least one section" in _tool_says("import", *_args, "--only", "") and _pv_files() == _before,
+       "bb-settings --only with no sections imports nothing")
+
+    # Once the file is in, a preview of it finds nothing to say.
+    bbconfig.read = lambda force=False: bbconfig.cached()
+    bbsettings.import_(_pv_file, "my passphrase",
+                       write_client=lambda k, v: (_pv_client.update({k: str(v)}), (True, ""))[1])
+    _got = bbsettings.preview(_pv_file, "my passphrase")
+    ok(all(r["state"] == "same" for r in _got["sections"]), "after the import the same file has nothing left to change: %r"
+       % [(r["section"], r["changes"]) for r in _got["sections"] if r["state"] != "same"])
+
+    # A damaged file here is one an import puts right, so the page must offer to.
+    # The second kind of damaged key list fails after the first key was read.
+    with open(bbapi.KEYS) as fh:
+        _halfway = json.load(fh)
+    _halfway[1]["scopes"] = 5
+    for _name, _path, _bad in (
+            ("api_keys", bbapi.KEYS, [None]), ("api_keys", bbapi.KEYS, _halfway),
+            ("quiet_hours", bbquiet.CONF, {"windows": 5}),
+            ("warnings", bbdismiss.STORE, {"keys": {"licence": {"at": "qu3ry-key", "text": "x"}}, "hidden": []})):
+        with open(_path, "w") as fh:
+            json.dump(_bad, fh)
+        try:
+            _row = _pv_row(bbsettings.preview(_pv_file, "my passphrase"), _name)
+        except Exception as exc:
+            _row = {"changes": repr(exc)}
+        ok(_row == {"section": _name, "label": bbsettings.LABELS[_name], "state": "changes", "can_apply": True,
+                    "changes": ["What is stored here cannot be read, and would be replaced"],
+                    "kept": [], "skipped": [], "notes": []},
+           "a damaged %s here is offered for replacement: %r" % (os.path.basename(_path), _row))
+        _did = bbsettings.import_(_pv_file, "my passphrase", [_name])["applied"]
+        ok(len(_did) == 1 and _pv_row(bbsettings.preview(_pv_file, "my passphrase"), _name)["state"] == "same",
+           "and the import does replace it: %r" % _did)
+    for _bad in ({"endpoints": 5}, {"events": 5}, {"endpoints": [{"id": [1]}]}, {"skipped_threshold": float("inf")}):
+        with open(bbnotify.CONF, "w") as fh:
+            json.dump(_bad, fh)
+        try:
+            _did = (_pv_row(bbsettings.preview(_pv_file, "my passphrase"), "notifications")["can_apply"],
+                    len(bbsettings.import_(_pv_file, "my passphrase", ["notifications"])["applied"]),
+                    _pv_row(bbsettings.preview(_pv_file, "my passphrase"), "notifications")["state"])
+        except Exception as exc:
+            _did = repr(exc)
+        ok(_did == (True, 1, "same"), "so is a notifications file with %r in it: %r" % (_bad, _did))
+finally:
+    for _mod, _n, _v in _pv_kept:
+        setattr(_mod, _n, _v)
+
+# nginx gives up on a slow answer, and a preview looks up every endpoint's name.
+ok(_waits("/monitor/manage/settings/preview") > 300 and _waits("/monitor/manage/settings/export") == 30,
+   "nginx waits for a preview while DNS is failing")
+
+# The page's side of it. The import must send the file that was checked, for the
+# boxes left ticked, and there must be no way to send one that was not checked.
+_XFER_JS = r"""
+var src = require('fs').readFileSync(0, 'utf8'), els = {}, sent = [], reads = [], out = {}, loads = [];
+function el(id){
+  return els[id] || (els[id] = {innerHTML: '', textContent: '', value: '', hidden: false, disabled: false, files: [], on: {},
+    addEventListener: function(ev, f){ this.on[ev] = f; }, scrollIntoView: function(){}});
+}
+var boxes = [];
+global.document = {getElementById: el, querySelectorAll: function(){
+  var html = el('xfer-preview').innerHTML;
+  if(boxes.html !== html){
+    boxes = (html.match(/<input[^>]*>/g) || []).map(function(t){
+      return {value: /value="([^"]*)"/.exec(t)[1], checked: / checked/.test(t), disabled: / disabled/.test(t)}; });
+    boxes.html = html;
+  }
+  return boxes; }};
+global.FileReader = function(){ this.readAsText = function(f){ this.result = f.text; reads.push(this); }; };
+global.post = function(path, body){ return new Promise(function(done, bad){ sent.push({path: path, body: body, done: done, bad: bad}); }); };
+global.WD_DIRTY = true; global.EXC_EDIT = 1;
+global.excFill = function(){ loads.push('form cleared'); }; global.excMode = function(i){ EXC_EDIT = i; };
+['Notify','Quiet','Notices','Doctor','Watchdog','Mounts','Wine','Exclusions','Client'].forEach(function(n){
+  global['load' + n] = function(){ loads.push(n); }; });
+(0, eval)(src);
+function settle(){ return new Promise(function(done){ setTimeout(done, 5); }); }
+function row(name, state, can){ return {section: name, label: '<b>' + name, state: state, can_apply: can, changes: state === 'changes' ? ['<i>x'] : [], kept: [], skipped: [], notes: []}; }
+var answer = {ok: true, body: {sections: [row('doctor', 'changes', true), row('quiet_hours', 'changes', true),
+                                          row('client', 'same', true), row('wine', 'skipped', false)]}};
+function choose(text){ el('xfer-file').files = [{text: text}]; el('xfer-file').on.change(); }
+function off(){ return el('xfer-import').disabled; }
+var imports = function(){ return sent.filter(function(s){ return /import/.test(s.path); }); };
+out.start = [el('xfer-check').disabled, off()];
+choose('{"a": 1}');
+out.chosen = [el('xfer-check').disabled, off()];
+el('xfer-import').on.click(); out.unchecked = sent.length;
+el('xfer-pass').value = 'p1';
+el('xfer-check').on.click(); reads.pop().onload();
+// Changed while the answer is on its way: the answer is for the old one.
+el('xfer-pass').value = 'p2'; el('xfer-pass').on.input();
+sent[0].done(answer);
+settle().then(function(){
+  out.late = [off(), el('xfer-preview').innerHTML];
+  el('xfer-check').on.click(); reads.pop().onload(); sent[1].done(answer);
+  return settle();
+}).then(function(){
+  out.checked = [sent[1].path, off(), document.querySelectorAll().map(function(b){ return [b.value, b.checked, b.disabled]; })];
+  out.escaped = !/<b>|<i>/.test(el('xfer-preview').innerHTML);
+  document.querySelectorAll().forEach(function(b){ b.was = b.checked; b.checked = false; });
+  el('xfer-preview').on.change(); out.none = off();
+  el('xfer-import').on.click(); out.noneSent = imports().length;
+  document.querySelectorAll()[0].checked = true; el('xfer-preview').on.change();
+  el('xfer-file').files = [{text: '{"a": 2}'}];      // changed under it, with no event
+  el('xfer-import').on.click(); el('xfer-import').on.click();
+  out.sent = imports().map(function(s){ return s.body; });
+  // Nothing can be checked while it runs, whatever is typed meanwhile.
+  var before = sent.length;
+  el('xfer-pass').on.input(); out.busy = [el('xfer-check').disabled];
+  el('xfer-check').on.click(); out.busy.push(sent.length - before, reads.length, el('xfer-imsg').textContent);
+  imports()[0].done({ok: true, body: {applied: ['doctor', 'recovery', 'exclusions', 'api_keys: 2 keys'], skipped: [], notes: []}});
+  return settle();
+}).then(function(){
+  out.after = [off(), el('xfer-preview').innerHTML, loads, WD_DIRTY, EXC_EDIT, el('xfer-check').disabled];
+  choose('nonsense'); el('xfer-check').on.click(); reads.pop().onload();
+  out.bad = [el('xfer-err').textContent, off()];
+  choose('{}'); el('xfer-check').on.click(); reads.pop().onload(); sent[sent.length - 1].bad();
+  return settle();
+}).then(function(){ out.dead = [el('xfer-err').hidden, el('xfer-cmsg').textContent, el('xfer-check').disabled, off()];
+  console.log(JSON.stringify(out)); });
+"""
+if shutil.which("node"):
+    _js = bbweb.SETTINGS_HTML
+    _run = subprocess.run(["node", "-e", _XFER_JS], capture_output=True, text=True, timeout=60,
+                          input=re.search(r"^function esc\(.*?\}\); \}\n", _js, re.S | re.M).group(0)
+                          + _js[_js.index("var XFER = null"):_js.index("loadClient();\nloadNotify();")])
+    _got = json.loads(_run.stdout) if _run.returncode == 0 and _run.stdout else {}
+    if not _got:
+        print(_run.stderr[-2000:])
+    ok(_got.get("start") == [True, True] and _got.get("chosen") == [False, True] and _got.get("unchecked") == 0,
+       "a chosen file can be checked and not imported: %r" % [_got.get(k) for k in ("start", "chosen", "unchecked")])
+    ok(_got.get("late") == [True, ""], "an answer for a file or passphrase since changed is dropped: %r" % _got.get("late"))
+    ok(_got.get("checked") == ["manage/settings/preview", False, [["doctor", True, False], ["quiet_hours", True, False],
+                                                                  ["client", False, False], ["wine", False, True]]],
+       "the sections with something to do are ticked: %r" % _got.get("checked"))
+    ok(_got.get("escaped") is True, "what the file names is escaped")
+    ok(_got.get("none") is True and _got.get("noneSent") == 0, "with every box clear there is nothing to press")
+    ok(_got.get("sent") == [{"doc": {"a": 1}, "passphrase": "p2", "sections": ["doctor"]}],
+       "the import sends the file that was checked, once, for the ticked sections: %r" % _got.get("sent"))
+    ok(_got.get("after") == [True, "", ["Doctor", "Watchdog", "form cleared", "Exclusions"], False, None, False],
+       "then the check is spent and only the cards written are read again: %r" % _got.get("after"))
+    ok(_got.get("busy") == [True, 0, 0, "Importing."], "nothing can be checked while an import runs: %r" % _got.get("busy"))
+    ok("not JSON" in (_got.get("bad") or [""])[0] and _got["bad"][1], "a file that is not JSON says so")
+    ok(_got.get("dead") == [False, "", False, True], "and a container that does not answer leaves the check to be tried again: %r" % _got.get("dead"))
+else:
+    print("SKIP the import preview on the page: no node here")
 
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))

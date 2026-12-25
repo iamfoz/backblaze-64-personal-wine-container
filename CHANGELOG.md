@@ -198,6 +198,10 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   date or on a schedule other than continuous. The matching notification is off until you turn it on
   under **Settings > Warnings and events**. The Status and Monitor tabs also show how long ago the
   last upload was.
+- Importing a settings file now starts with **Check this file**, which lists what would change in
+  each section and writes nothing. Clear the box beside a section to leave it as it is. `bb-settings
+  preview` does the same in a terminal. An import with no sections chosen is refused. It used to
+  import everything.
 
 ### Fixed
 

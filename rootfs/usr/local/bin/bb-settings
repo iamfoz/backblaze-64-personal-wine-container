@@ -2,13 +2,16 @@
 """Export or import the container's settings from the console.
 
   bb-settings export [FILE] [--passphrase-file PATH | --no-secrets]
+  bb-settings preview FILE [--passphrase-file PATH] [--only SECTION,...]
   bb-settings import FILE  [--passphrase-file PATH] [--only SECTION,...]
 
 The same file the Settings tab makes and reads: API keys, notification
 endpoints and events, quiet hours, warning choices and dismissals, and the
 Backblaze client's settings. Secrets go in encrypted under a passphrase,
 asked for at the terminal unless --passphrase-file names a file holding it.
---no-secrets exports without them. Run inside the container as the container
+--no-secrets exports without them. preview says what an import would change and
+writes nothing. The client's own settings are listed as the file has them,
+because the reading to compare with is held by the web page's service. Run inside the container as the container
 user, the way the other bb-* tools are:
 
   docker exec -u "$(docker exec Backblaze64 stat -c %u:%g /config)" Backblaze64 bb-settings export /config/bb64-settings.json
@@ -50,9 +53,23 @@ def parse(argv):
             args["file"] = a
         else:
             sys.exit("bb-settings: unexpected argument %r" % a)
-    if args["cmd"] not in ("export", "import"):
+    if args["cmd"] not in ("export", "preview", "import"):
         sys.exit(__doc__.strip())
+    if args["only"] == []:
+        sys.exit("bb-settings: --only needs at least one section")
     return args
+
+
+def show(report):
+    said = {"same": "already the same here", "absent": "not in the file", "skipped": "cannot be applied here",
+            "changes": "would change"}
+    for row in report["sections"]:
+        print("%s (%s): %s" % (row["label"], row["section"], said[row["state"]]))
+        for head, lines in (("", row["changes"]), ("kept: ", row["kept"]), ("skipped: ", row["skipped"]),
+                            ("note: ", row["notes"])):
+            for s in lines:
+                print("  " + head + s)
+    print("Nothing was written.")
 
 
 def main():
@@ -70,9 +87,15 @@ def main():
             sys.stdout.write(text)
         return
     if not args["file"]:
-        sys.exit("bb-settings: import needs a file")
+        sys.exit("bb-settings: %s needs a file" % args["cmd"])
     with open(args["file"], encoding="utf-8") as fh:
         doc = json.load(fh)
+    if args["cmd"] == "preview":
+        try:
+            show(bbsettings.preview(doc, passphrase(args, needed="secrets" in doc), sections=args["only"]))
+        except (ValueError, OSError) as exc:
+            sys.exit("bb-settings: %s" % exc)
+        return
     try:
         report = bbsettings.import_(doc, passphrase(args, needed="secrets" in doc), sections=args["only"])
     except (ValueError, OSError) as exc:

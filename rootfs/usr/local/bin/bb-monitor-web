@@ -1096,6 +1096,11 @@ SETTINGS_HTML = """<!doctype html>
   .secret code{display:block;word-break:break-all;font-size:13px;margin:8px 0;
     color:var(--good);}
   .err{color:var(--bad);margin-top:8px;}
+  /* What an import would do, a section at a time. A path or a label can be one
+     long word, so it breaks anywhere rather than widening the page. */
+  .xf{padding:10px 0;border-bottom:1px solid var(--border);overflow-wrap:anywhere;}
+  .xf label{display:flex;gap:8px;align-items:flex-start;margin:0;}
+  .xf ul{margin:4px 0 0;padding-left:40px;font-size:13px;}
   /* The import result, in the same box the Status tab uses for a notice, on
      the page background so it has an edge inside the panel. */
   .notice{border:1px solid var(--dim);border-left:4px solid var(--dim);background:var(--bg);
@@ -1281,8 +1286,9 @@ SETTINGS_HTML = """<!doctype html>
   events, quiet hours, warning choices and dismissals, and the Backblaze client's settings as
   values. The API keys and the notification endpoints are the secrets. With a passphrase they go
   into the file encrypted. Without one they are left out and the file records which sections are
-  missing. Importing replaces
-  each section the file holds and writes the client settings back through bzcli one at a time.
+  missing. Check a file to see what
+  importing it would change here, with nothing written. Importing replaces each section you leave
+  ticked and writes the client settings back through bzcli one at a time.
   The file carries a version, so a later build can read an older file. It does not carry the
   backup or its identity: the computer id, the drive stamps, the drive selections and the client's
   file lists stay in appdata and on the drives, and moving a backup to another host is still a copy
@@ -1292,7 +1298,9 @@ SETTINGS_HTML = """<!doctype html>
   <div class="row" style="margin-top:12px"><button id="xfer-export">Export settings</button><span class="dim" id="xfer-msg"></span></div>
   <label for="xfer-file" style="margin-top:14px">Import a settings file <span class="dim">(uses the passphrase above if the file has secrets)</span></label>
   <div class="row"><input type="file" id="xfer-file" accept="application/json,.json"></div>
-  <div class="row" style="margin-top:12px"><button id="xfer-import">Import settings</button><span class="dim" id="xfer-imsg"></span></div>
+  <div class="row" style="margin-top:12px"><button id="xfer-check" disabled>Check this file</button><span class="dim" id="xfer-cmsg" role="status"></span></div>
+  <div id="xfer-preview" hidden></div>
+  <div class="row" style="margin-top:12px"><button id="xfer-import" disabled>Import ticked sections</button><span class="dim" id="xfer-imsg" role="status"></span></div>
   <div id="xfer-err" class="err" hidden></div>
   <div id="xfer-report" class="notice n-good" style="margin:12px 0 0" hidden></div>
 </div>
@@ -1499,15 +1507,20 @@ function renderNotify(d){
     '<p class="dim">No endpoints yet.</p>';
   [].slice.call(document.querySelectorAll('#endpoints .ep')).forEach(applyKind);
   document.getElementById('skipped-threshold').value = d.skipped_threshold || 1;
-  renderKinds();
+  renderKinds('.show-key');
 }
 // One list for what is shown and what is sent. A warning kind gets a Show
 // box, and a Notify box when a notification event exists for the same
 // condition. An event with no warning behind it (a milestone, an update) gets
 // Notify alone. Drawn once both readings are in, whichever arrives second.
+// The two columns are two stores. `keep` names the boxes of the one that was
+// not read, which stay as they are on the page, because they may be unsaved.
 var NOTICES = null;
-function renderKinds(){
+function renderKinds(keep){
   if(!NOTICES || !NOTIFY) return;
+  var boxes = function(){ return keep ? [].slice.call(document.querySelectorAll(keep)) : []; };
+  var stood = {};
+  boxes().forEach(function(c){ stood[c.value] = c.checked; });
   var hidden = NOTICES.hidden || [], events = NOTIFY.events || {};
   var dismissed = {};
   (NOTICES.dismissed || []).forEach(function(n){ var k = (n.key || '').split(':')[0]; dismissed[k] = (dismissed[k] || 0) + 1; });
@@ -1533,6 +1546,7 @@ function renderKinds(){
   document.getElementById('kinds').innerHTML =
     '<table><thead><tr><th>Warning or event</th><th>Show</th><th>Notify</th><th>Dismissed</th></tr></thead><tbody>' +
     rows.join('') + '</tbody></table>';
+  boxes().forEach(function(c){ if(c.value in stood) c.checked = stood[c.value]; });
 }
 function collectHidden(){
   return [].slice.call(document.querySelectorAll('.show-key')).filter(function(c){ return !c.checked; }).map(function(c){ return c.value; });
@@ -1714,7 +1728,7 @@ function loadNotices(){
     .then(function(text){
       if(text === NOTICES_JSON) return;
       NOTICES_JSON = text; var d = JSON.parse(text);
-      NOTICES = d; renderNotices(d); renderKinds();
+      NOTICES = d; renderNotices(d); renderKinds('.ev-key');
     });
 }
 document.getElementById('notices-reset').addEventListener('click', function(){
@@ -2007,47 +2021,136 @@ document.getElementById('xfer-export').addEventListener('click', function(){
     msg.textContent = (res.body.omitted ? 'Exported without the secrets (no passphrase).' : 'Exported with the secrets encrypted.');
   });
 });
-document.getElementById('xfer-import').addEventListener('click', function(){
-  var err = document.getElementById('xfer-err'), msg = document.getElementById('xfer-imsg'), rep = document.getElementById('xfer-report');
+// The file that was checked, with the passphrase it was checked with. Import
+// sends this and does not read the file again, so what goes in is what was
+// shown. A new file or passphrase clears it, and moves the number on so that an
+// answer still on its way for the old one is dropped.
+// XFER_BUSY is set while an import runs, because a check made then would
+// describe a container that is halfway through changing.
+var XFER = null, XFER_SEQ = 0, XFER_BUSY = false;
+function xferClear(){
+  XFER = null; XFER_SEQ++;
+  document.getElementById('xfer-preview').innerHTML = '';
+  document.getElementById('xfer-preview').hidden = true;
+  document.getElementById('xfer-cmsg').textContent = '';
+  document.getElementById('xfer-err').hidden = true;
+  document.getElementById('xfer-check').disabled = XFER_BUSY || !document.getElementById('xfer-file').files.length;
+  xferButton();
+}
+function xferTicked(){
+  return [].slice.call(document.querySelectorAll('#xfer-preview .xf-on')).filter(function(c){ return c.checked; })
+    .map(function(c){ return c.value; });
+}
+function xferButton(){ document.getElementById('xfer-import').disabled = !XFER || !xferTicked().length; }
+var XF_STATE = {changes: 'would change', same: 'already the same here', skipped: 'cannot be applied here', absent: 'not in the file'};
+function xferRow(x){
+  var lines = x.changes.map(esc)
+    .concat(x.kept.map(function(s){ return '<span class="dim">Kept: ' + esc(s) + '</span>'; }))
+    .concat(x.skipped.map(function(s){ return '<span class="dim">Skipped: ' + esc(s) + '</span>'; }))
+    .concat(x.notes.map(function(s){ return '<span class="dim">Note: ' + esc(s) + '</span>'; }));
+  return '<div class="xf"><label><input type="checkbox" class="xf-on" value="' + esc(x.section) + '"' +
+    (x.can_apply && x.state === 'changes' ? ' checked' : '') + (x.can_apply ? '' : ' disabled') + '> <span><strong>' +
+    esc(x.label) + '</strong> <span class="dim">' + esc(XF_STATE[x.state] || x.state) + '</span></span></label>' +
+    (lines.length ? '<ul>' + lines.map(function(l){ return '<li>' + l + '</li>'; }).join('') + '</ul>' : '') + '</div>';
+}
+function xferCheck(){
   var f = document.getElementById('xfer-file').files[0];
-  err.hidden = true; msg.textContent = ''; rep.hidden = true;
-  if(!f){ err.textContent = 'Choose a settings file first.'; err.hidden = false; return; }
+  if(XFER_BUSY) return;
+  xferClear();
+  if(!f) return;
+  document.getElementById('xfer-report').hidden = true;
+  document.getElementById('xfer-imsg').textContent = '';
+  var seq = XFER_SEQ, pass = document.getElementById('xfer-pass').value;
+  var msg = document.getElementById('xfer-cmsg');
+  var fail = function(text){
+    if(seq !== XFER_SEQ) return;
+    var err = document.getElementById('xfer-err');
+    msg.textContent = ''; err.textContent = text; err.hidden = false;
+    document.getElementById('xfer-check').disabled = false;
+  };
+  document.getElementById('xfer-check').disabled = true;
+  msg.textContent = 'Checking.';
   var reader = new FileReader();
+  reader.onerror = function(){ fail('That file could not be read. Choose it again.'); };
   reader.onload = function(){
+    if(seq !== XFER_SEQ) return;
     var doc;
-    try { doc = JSON.parse(reader.result); } catch(e){ err.textContent = 'That file is not JSON.'; err.hidden = false; return; }
-    // One box for every outcome, with the edge saying which: green when all
-    // of the file went in, yellow when part of it was skipped or a client
-    // setting was not written, red when nothing was applied. A line of dim
-    // text under the button was read past by the first person to try this.
-    var show = function(cls, head, lines){
-      rep.className = 'notice ' + cls;
-      rep.innerHTML = '<strong>' + esc(head) + '</strong>' + (lines.length ? '<br>' + lines.map(esc).join('<br>') : '');
-      rep.hidden = false; rep.scrollIntoView({block: 'nearest'});
-    };
-    post('manage/settings/import', {doc: doc, passphrase: document.getElementById('xfer-pass').value}).then(function(res){
-      // Only a write that failed answers with `applied`. Every other refusal
-      // comes from the checks, before anything is written.
-      if(!res.ok){
-        var why = [res.body.error || 'Could not import.'];
-        if(!res.body.applied){ show('n-bad', 'Import failed. Nothing was changed.', why); return; }
-        res.body.applied.forEach(function(s){ why.push('Applied before that: ' + s); });
-        show('n-bad', 'Import stopped partway.', why);
-        loadNotify(); loadQuiet(); loadNotices(); loadClient();
-        return;
-      }
-      var lines = [], partial = false;
-      (res.body.applied || []).forEach(function(s){ lines.push('Applied: ' + s); if(s.indexOf('not written') >= 0) partial = true; });
-      (res.body.skipped || []).forEach(function(s){ lines.push('Skipped: ' + s); partial = true; });
-      (res.body.notes || []).forEach(function(s){ lines.push('Note: ' + s); partial = true; });
-      if(!(res.body.applied || []).length){ show('n-bad', 'Nothing in the file could be applied.', lines); return; }
-      show(partial ? 'n-warn' : 'n-good', partial ? 'Imported, with parts left out.' : 'Imported.', lines);
-      msg.textContent = 'Imported.';
-      loadNotify(); loadQuiet(); loadNotices(); loadClient();
-    }).catch(function(){ show('n-bad', 'Import failed.', ['The container did not answer, or answered with something other than a result.']); });
+    try { doc = JSON.parse(reader.result); } catch(e){ fail('That file is not JSON.'); return; }
+    post('manage/settings/preview', {doc: doc, passphrase: pass}).then(function(res){
+      if(seq !== XFER_SEQ) return;
+      if(!res.ok){ fail(res.body.error || 'The file could not be checked.'); return; }
+      var box = document.getElementById('xfer-preview');
+      box.innerHTML = res.body.sections.map(xferRow).join('');
+      box.hidden = false;
+      XFER = {doc: doc, passphrase: pass};
+      document.getElementById('xfer-check').disabled = false;
+      msg.textContent = xferTicked().length ? 'Nothing has been written. Clear a box to leave that section as it is.'
+                                            : 'Nothing has been written, and there is nothing in the file to change here.';
+      xferButton();
+    }).catch(function(){ fail('The container did not answer, or answered with something other than a result.'); });
   };
   reader.readAsText(f);
-});
+}
+// Only the cards that were written are read again. The others may hold edits
+// that are not saved yet.
+function xferReload(applied){
+  var cards = {notifications: loadNotify, quiet_hours: loadQuiet, doctor: loadDoctor,
+               // Forgotten first, so that an answer like the last one is still drawn.
+               warnings: function(){ NOTICES_JSON = ''; return loadNotices(); },
+               recovery: function(){ WD_DIRTY = false; return loadWatchdog(); }, mountpoints: loadMounts,
+               wine: loadWine, client: loadClient,
+               // A rule being edited is known by its place in the list, and
+               // that place can now hold another rule.
+               exclusions: function(){ if(EXC_EDIT !== null){ excFill(null); excMode(null); } return loadExclusions(); }};
+  applied.forEach(function(s){ var f = cards[s.split(':')[0]]; if(f) f(); });
+}
+function xferImport(){
+  var msg = document.getElementById('xfer-imsg'), rep = document.getElementById('xfer-report');
+  var sections = xferTicked();
+  if(!XFER || !sections.length) return;
+  var body = {doc: XFER.doc, passphrase: XFER.passphrase, sections: sections};
+  // The preview goes once it is used. After an import it would describe a
+  // container that is no longer like that.
+  XFER_BUSY = true;
+  xferClear();
+  rep.hidden = true; msg.textContent = 'Importing.';
+  // One box for every outcome, with the edge saying which: green when all
+  // that was ticked went in, yellow when part of it was skipped or a client
+  // setting was not written, red when nothing was applied. A line of dim
+  // text under the button was read past by the first person to try this.
+  var show = function(cls, head, lines){
+    XFER_BUSY = false; msg.textContent = '';
+    document.getElementById('xfer-check').disabled = !document.getElementById('xfer-file').files.length;
+    rep.className = 'notice ' + cls;
+    rep.innerHTML = '<strong>' + esc(head) + '</strong>' + (lines.length ? '<br>' + lines.map(esc).join('<br>') : '');
+    rep.hidden = false; rep.scrollIntoView({block: 'nearest'});
+  };
+  post('manage/settings/import', body).then(function(res){
+    // Only a write that failed answers with `applied`. Every other refusal
+    // comes from the checks, before anything is written.
+    if(!res.ok){
+      var why = [res.body.error || 'Could not import.'];
+      if(!res.body.applied){ show('n-bad', 'Import failed. Nothing was changed.', why); return; }
+      res.body.applied.forEach(function(s){ why.push('Applied before that: ' + s); });
+      show('n-bad', 'Import stopped partway.', why);
+      xferReload(res.body.applied);
+      return;
+    }
+    var lines = [], partial = false;
+    (res.body.applied || []).forEach(function(s){ lines.push('Applied: ' + s); if(s.indexOf('not written') >= 0) partial = true; });
+    (res.body.skipped || []).forEach(function(s){ lines.push('Skipped: ' + s); partial = true; });
+    (res.body.notes || []).forEach(function(s){ lines.push('Note: ' + s); partial = true; });
+    if(!(res.body.applied || []).length){ show('n-bad', 'Nothing in the file could be applied.', lines); return; }
+    show(partial ? 'n-warn' : 'n-good', partial ? 'Imported, with parts left out.' : 'Imported.', lines);
+    xferReload(res.body.applied);
+  }).catch(function(){ show('n-bad', 'Import failed.', ['The container did not answer, or answered with something other than a result.']); });
+}
+document.getElementById('xfer-file').addEventListener('change', xferClear);
+document.getElementById('xfer-pass').addEventListener('input', xferClear);
+document.getElementById('xfer-preview').addEventListener('change', xferButton);
+document.getElementById('xfer-check').addEventListener('click', xferCheck);
+document.getElementById('xfer-import').addEventListener('click', xferImport);
+xferClear();     // a browser can put the chosen file back after a reload
 loadClient();
 loadNotify();
 loadQuiet();
@@ -5426,6 +5529,25 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("bb-monitor-web: %s: %s" % (path, traceback.format_exc()))
             self._json(400, {"error": "malformed request"})
 
+    def _settings_file(self, body):
+        """(doc, passphrase, sections) for the preview and the import, or None
+        once a refusal has been sent. No sections given means all of them. An
+        empty list is refused, because it is what a page with every box cleared
+        sends, and it used to be read as all of them too."""
+        doc, sections = body.get("doc"), body.get("sections")
+        wrong = None
+        if not isinstance(doc, dict):
+            wrong = "the file did not parse as a settings file"
+        elif sections is not None and not isinstance(sections, list):
+            wrong = "sections must be a list"
+        elif sections == []:
+            wrong = "no sections were chosen"
+        if wrong:
+            self._json(400, {"error": wrong})
+            return None
+        return (doc, str(body.get("passphrase") or "") or None,
+                None if sections is None else [str(s) for s in sections])
+
     def _manage_post(self, path, body):
         if path.startswith("/manage/tools/clear/"):
             # Before the run route, which would otherwise read "clear/<name>" as
@@ -5702,18 +5824,25 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(200, doc)
             return
-        if path == "/manage/settings/import":
-            doc = body.get("doc")
-            if not isinstance(doc, dict):
-                self._json(400, {"error": "the file did not parse as a settings file"})
-                return
-            sections = body.get("sections")
-            if sections is not None and not isinstance(sections, list):
-                self._json(400, {"error": "sections must be a list"})
+        if path == "/manage/settings/preview":
+            # A route of its own and not a flag on the import, so that a flag
+            # lost on the way cannot turn a look at a file into an import of it.
+            asked = self._settings_file(body)
+            if asked is None:
                 return
             try:
-                report = bbsettings.import_(doc, str(body.get("passphrase") or "") or None,
-                                            sections=[str(s) for s in sections] if sections else None)
+                report = bbsettings.preview(*asked)
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            self._json(200, dict(report, schema=bbapi.SCHEMA, ok=True))
+            return
+        if path == "/manage/settings/import":
+            asked = self._settings_file(body)
+            if asked is None:
+                return
+            try:
+                report = bbsettings.import_(*asked)
             except bbsettings.Stopped as exc:
                 # Not a 400: the file was sound, and part of it is in place.
                 sys.stderr.write("bb-monitor-web: settings import stopped at %s\n" % exc)

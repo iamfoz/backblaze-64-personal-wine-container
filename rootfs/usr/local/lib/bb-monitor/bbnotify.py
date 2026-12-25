@@ -225,12 +225,16 @@ def load():
         return default()
     d = default()
     if isinstance(c, dict):
-        d["endpoints"] = [e for e in c.get("endpoints", []) if isinstance(e, dict)]
-        d["events"].update({k: bool(v) for k, v in (c.get("events") or {}).items()
-                            if k in d["events"]})
+        # A part of the wrong type counts as missing. validate() reads this file
+        # too, and would otherwise blame a good settings file for a damaged one here.
+        eps, events = c.get("endpoints"), c.get("events")
+        if isinstance(eps, list):
+            d["endpoints"] = [e for e in eps if isinstance(e, dict) and isinstance(e.get("id") or "", str)]
+        if isinstance(events, dict):
+            d["events"].update({k: bool(v) for k, v in events.items() if k in d["events"]})
         try:
             d["skipped_threshold"] = max(1, int(c.get("skipped_threshold", 1)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             pass
     return d
 
