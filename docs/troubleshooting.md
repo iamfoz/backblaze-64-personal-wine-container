@@ -121,7 +121,9 @@ File and folder names are replaced with codes, one for each part of the path:
 D:\MediaStore\Photos\Holiday\IMG_0042.CR2   ->   D:\9f2c1a4b7e88\3d5a1c9b2e77\...\a71c....CR2
 ```
 
-The same name always gets the same code, so a bundle can show that every failure is in one folder without showing the folder's name. Drive letters and known file extensions are kept. The codes depend on a secret stored in your config folder, which never goes into a bundle.
+The same name always gets the same code, so a bundle can show that every failure is in one folder without showing the folder's name. Drive letters and known file extensions are kept. So are the names of system folders and of Backblaze's own program and data folders, such as `C:\Program Files\Backblaze`, because they say nothing about you. The codes depend on a secret stored in your config folder, which never goes into a bundle.
+
+Passwords, tokens, email addresses, IP addresses and the machine's name are taken out wherever the bundle builder recognises them. The list of disks shows sizes and mount points, but not the name of the dataset, network share or volume behind each one.
 
 Two bundles from one container can therefore be matched to each other. To break that link for later bundles:
 

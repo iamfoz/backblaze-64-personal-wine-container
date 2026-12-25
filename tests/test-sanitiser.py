@@ -102,6 +102,145 @@ ok(".docx" in dotted, "real extension on the final component kept")
 ok("2019" not in S(r"reading /drive_d/Backup.2019/x.jpg"), "unknown dot-suffix on a directory hashed")
 ok("2019" not in S(r"reading /drive_d/photos/Backup.2019"), "unknown dot-suffix on final component hashed")
 
+# --- a second path on the line, after a system one --------------------------------------
+def gone(line, *words):
+    out = S(line)
+    ok(not [w for w in words if w.lower() in out.lower()], "%s: gone from %r" % (", ".join(words), out))
+def kept(line, *words):
+    out = S(line)
+    ok(not [w for w in (words or (line,)) if w not in out], "%s: still in %r" % (", ".join(words) or "the whole line", out))
+
+DF = "ext4  3.6T  2.1T  1.5T  59% "
+gone(DF + "/Jane_Smith_Taxes", "Jane")
+gone(DF + "/Jane Smith Taxes", "Jane", "Smith", "Taxes")
+kept(DF + "/Jane_Smith_Taxes", DF)
+kept(DF + "/drive_d")
+kept("tmpfs  64M  0  64M  0% /dev/shm")
+gone("/dev/sdb1  3.6T  2.1T  1.5T  59% /Jane_Smith_Taxes", "Jane")
+gone("app 9 1 /usr/bin/python3 /usr/local/bin/x --dir /Jane_Smith_Taxes", "Jane")
+kept("app 9 1 /usr/bin/python3 /usr/local/bin/x --dir /Jane_Smith_Taxes", "/usr/bin/python3 /usr/local/bin/x --dir ")
+gone("/usr/bin/x --dir=/Jane_Taxes,/usr/bin:/Kids_Photos", "Jane", "Kids")
+gone("/dev/mapper/vg-JaneVault mounted", "Jane")
+gone("nas.smith.lan:/volume1/Jane Smith Taxes", "volume1", "Jane", "smith")
+gone("host:/export/Jane", "export", "Jane")
+gone("/config/wine/drive_c/users/app/Jane Smith Taxes/2019.pdf", "Jane", "Smith", "2019")
+gone("/config/wine/dosdevices/d:/Jane Smith/IMG_1.jpg", "Jane", "Smith", "IMG_1")
+gone("/config/wine/dosdevices/c:/users/app/Documents/Jane Smith.pdf", "Jane", "Smith")
+ok(S("/config/wine/dosdevices/d:/Jane/a.jpg").split(":/")[1] == S(r"D:\Jane\a.jpg").split(":\\")[1].replace("\\", "/"),
+   "the same file has the same hashes through the prefix and as a Windows path")
+gone("/config/wine//dosdevices/d:/Jane_Smith/a.jpg", "Jane")
+gone("/config/wine//drive_c/users/app/Jane/x.pdf", "Jane")
+gone("/config/wine/drive_c/users/Jane Smith/x.pdf", "Jane", "Smith")
+gone("nas:/srv/nfs/Jane", "Jane")
+kept("/config/wine//dosdevices/c:/ProgramData/Backblaze/bzdata")
+gone("D:/Jane Smith/cv.docx", "Jane", "Smith")
+gone("/run photos/Jane", "photos", "Jane")
+kept("/config/wine/drive_c/Program Files/Backblaze/bzserv.exe")
+kept("/config/wine/dosdevices/c:/ProgramData/Backblaze/bzdata/bzinfo.xml: not found")
+kept("lrwxrwxrwx 1 app app 10 Jan 16 13:43 c: -> ../drive_c")
+kept("cp /usr/lib/a.so:/usr/lib/b.so -> /config/wine", )
+kept("see https://ca000.backblaze.com:443/api/clientversion.xml and http://localhost/x")
+
+# --- Windows' folders and the client's are readable, a user's are not --------------------
+kept(r"C:\windows\system32\svchost.exe -k LocalServiceNetworkRestricted")
+kept(r"C:\Windows\syswow64\rundll32.exe setupapi,InstallHinfSection Wow64Install 128")
+kept(r"ERROR: File C:\ProgramData\Backblaze\bzdata\bzupdates\clientversion.xml does not exist, error 1067")
+kept(r"C:\Program Files (x86)\Backblaze\bzbui.exe")
+kept(r'{"path": "C:\\Program Files\\Backblaze\\bzbuitray.exe", "code": 5}')
+gone(r"C:\Program Files\Backblaze\bztransmit.exe -push D:\Jane Smith\cv.docx", "Jane", "Smith")
+gone(r"C:\windows\notepad.exe,D:\Jane\cv.docx", "Jane")
+gone(r"C:\Windows Photos\Jane\cv.docx", "Photos", "Jane")
+gone(r"C:\ProgramData\Backblaze Jane\cv.docx", "Jane")
+gone(r"C:\Windows\Temp\Jane Smith cv.docx", "Jane", "Smith")
+gone(r"C:\Windows Photos.jpg", "Photos")
+# A secret or an address inside a name is redacted first, and the rest of the
+# name after the marker used to be published.
+gone(r"D:\Mail\session_token=abc\Jane Smith\Taxes 2019.pdf", "Mail", "abc", "Jane", "Smith", "Taxes")
+gone(r"D:\Web\callback&access_token=abc&user=Jane Smith.html", "abc", "Jane", "Smith")
+gone(r"D:\Mail\jane@x.com Smith Taxes\Tax 2019.pdf", "jane", "Smith", "Tax")
+gone("/drive_d/Jane/client_secret=foo bar/Smith Taxes.pdf", "Jane", "foo", "bar", "Smith", "Taxes")
+gone("/jane@x.com Smith/Taxes.pdf", "jane", "Smith", "Taxes")
+kept("/etc/passwd: Permission denied")
+kept("/config/wine/drive_c/Program Files (x86)/Backblaze/bzserv.exe")
+kept(r"C:\Program Files\Backblaze\x.exe token=abc", r"C:\Program Files\Backblaze\x.exe token=<redacted>")
+gone(r"C:\WindowsJane\cv.docx", "Jane")
+gone(r"C:\Users\Jane\cv.docx", "Jane")
+gone(r"C:\Program Files\JaneApp\x.exe", "JaneApp")
+
+# --- secrets by any name and in any shape ------------------------------------------------
+gone("auth_token=abcDEF123456xyz", "abcDEF")
+gone("access_token: abcDEF123456xyz", "abcDEF")
+gone("client_secret=s3cr3tvalue", "s3cr3t")
+gone("VNC_PASSWORD=hunter2", "hunter2")
+gone("api_key=k3yvalue X-Api-Key: 0therkey", "k3yvalue", "0therkey")
+gone('"hguid": "f00dfeedf00dfeed1234"', "f00dfeed")
+gone('{"hguid":"f00dfeedf00d","num_threads":4}', "f00dfeed")
+kept('{"hguid":"f00dfeedf00d","num_threads":4}', '"num_threads":4}')
+gone(r'{\"token\":\"abc123\",\"n\":4}', "abc123")
+kept(r'{\"token\":\"abc123\",\"n\":4}', r'\"n\":4}')
+gone('"password": "correct horse \\"battery\\" staple", "x": 1', "correct", "horse", "battery", "staple")
+gone("password='correct horse'", "correct", "horse")
+gone("<bz_auth_token>4_0022abcdefg</bz_auth_token>", "0022abcdefg")
+gone('<ns:apikey type="x">k3y value</ns:apikey>', "k3y", "value")
+gone("Authorization: Bearer eyJhbGciOi.x.y", "eyJhbGciOi")
+gone("curl -H 'Authorization: Basic amFuZTpwdw==' http://localhost/", "amFuZTpwdw")
+kept("curl -H 'Authorization: Basic amFuZTpwdw==' http://localhost/", "' http://localhost/")
+gone("sent bearer abcdefghij0123456789", "abcdefghij")
+gone("Cookie: session=abc123; theme=dark", "abc123")
+gone('"online_hostname": "JANE-PC", "n": 1', "JANE")
+kept("WINE: switches WINE_SOCK_SEND_READY=1 WINE_SERVICE_TOKEN=1 WINE_OFD_LOCKS=0")
+kept('"password": true, "salt": null, "token": 0')
+kept("WINE: service token is off, so the client is pinned to 10.0.1.1069")
+kept("Basic information about the token count, secrets kept, 3 tokens")
+
+# --- addresses, and what only looks like one ---------------------------------------------
+gone("connecting from 2a02:c7f:8e21:4400:1c2b:3dff:fe4e:5f60", "2a02", "5f60")
+gone("connected 2a02:c7f:8e21:4400:1c2b:3dff:fe4e:5f60:443 ok", "2a02", "5f60")
+gone("peer [2a02:c7f::5f60]:443, ip=fe80::1c2b:3dff, addr:fd00::12: refused", "2a02", "5f60", "fe80", "3dff", "fd00", "::12")
+kept("peer [2a02:c7f::5f60]:443", "]:443")
+gone("from ::ffff:192.168.1.42", "192.168")
+kept("listening on [::1]:8099 and 127.0.0.1:8099 and :::80")
+kept("2026-12-23 22:01:48.140 604 - bztransmit.cpp:277 [main()]: at 12:34:56, elapsed 01:02:03:04")
+kept("BzFile::CloneBzVolFolder, a1::Clone, Abc::dec, std::add, version=10.0.4.1081, build 11.23")
+kept("exit code 1067, GetLastError=2, err 0x80070005, HTTP 503")
+
+# A minified log line can be a megabyte. The new patterns must not go quadratic on it.
+import time as _time
+for _what, _run in (("letters", "a" * 1000000), ("dotted", "a." * 500000), ("hex and colons", "a1:" * 300000),
+                    ("slashes", "/usr/a" * 160000), ("system paths", "/usr/a " * 140000)):
+    _t0 = _time.monotonic()
+    for _name in ("RE_KEYVAL", "RE_ELEMENT", "RE_HEADER", "RE_IPV6", "RE_WINPATH", "RE_UNIXPATH", "RE_REMOTE"):
+        if hasattr(bb, _name):
+            getattr(bb, _name).sub("", _run)
+    _took = _time.monotonic() - _t0
+    ok(_took < 20, "a megabyte of %s takes %.1f s" % (_what, _took))
+
+# --- what the collectors ask for ---------------------------------------------------------
+_run_cmds, _run_was, _tails, _tail_was = [], bb.run, [], bb.tail_file
+bb.run = lambda cmd: _run_cmds.append(cmd) or ""
+bb.tail_file = lambda p, *a: _tails.append(p) or ""
+os.environ["STARTUP_LOGFILE"] = "/config/startapp.log"
+def _collect():
+    del _run_cmds[:], _tails[:]
+    for _n, _d, _producer in bb.build_items():
+        if _n in ("container/os.txt", "container/disk.txt", "backblaze/startapp.log"):
+            _producer()
+try:
+    _collect()
+    ok(not any("uname -a" in c for c in _run_cmds) and any(c.startswith("uname -s") for c in _run_cmds),
+       "the kernel is reported without the machine's name")
+    _df = [c for c in _run_cmds if c.startswith("df")]
+    ok(len(_df) == 1 and "--output=" in _df[0] and "source" not in _df[0] and _df[0].endswith("target"),
+       "disk usage leaves out where each mount comes from: %r" % _df)
+    ok(_tails == ["/config/startapp.log"], "the start-up log is read from STARTUP_LOGFILE: %r" % _tails)
+    ok("STARTUP_LOGFILE=/config/startapp.log" in S(bb.collect_env()), "and the bundle says where it was")
+    os.environ["STARTUP_LOGFILE"] = ""
+    _collect()
+    ok(_tails == ["/config/wine/dosdevices/c:/backblaze-wine-startapp.log"], "or from its usual place")
+finally:
+    bb.run, bb.tail_file = _run_was, _tail_was
+    del os.environ["STARTUP_LOGFILE"]
+
 # --- salt integrity ------------------------------------------------------------------
 import tempfile as _tf
 _sd = _tf.mkdtemp()

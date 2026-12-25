@@ -36,7 +36,7 @@ The bundle is written to the config folder.  File and folder names are replaced
 with hashes.  Account details, keys and file listings are not collected.
 Review the bundle before posting it.
 """
-import hashlib, hmac, os, re, secrets, shutil, subprocess, sys, tempfile, time, zipfile
+import hashlib, hmac, ipaddress, os, re, secrets, shutil, subprocess, sys, tempfile, time, zipfile
 
 CONFIG = "/config"
 SALT_FILE = os.path.join(CONFIG, ".bb-report-salt")
@@ -94,15 +94,38 @@ def hasher(salt):
 # ---- sanitiser -------------------------------------------------------------------
 # Most specific patterns first: a token inside a path-looking string is then
 # redacted as a token instead of partly surviving as a path component.
+# online_hostname is the machine's name at backblaze.com, often a person's or a
+# company's.
 SECRET_KEYS = ("bz_auth_token", "hex_encoded_aeskey128", "hex_encoded_aesiv128",
                "hex_encoded_encryptedfek", "hex_encoded_bz_done_line", "orig_bzff_sha1",
                "bzuuid", "hguid", "clientuuid", "accountid", "bz_account", "password",
-               "passphrase", "privatekey", "apikey", "token", "secret", "salt")
+               "passphrase", "passwd", "privatekey", "private_key", "apikey", "api_key",
+               "api-key", "access_key", "online_hostname", "token", "secret", "salt")
 
+# A key is matched at the end of a longer name too: auth_token, client_secret,
+# VNC_PASSWORD. The prefix is bounded to keep a long run of word characters
+# cheap.
+_KEY = r"[\w.-]{0,64}?(?:" + "|".join(re.escape(k) for k in SECRET_KEYS) + r")"
+# On, off and empty are settings, not secrets. The Wine switch
+# WINE_SERVICE_TOKEN=1 is on a line of every start-up log.
+_PLAIN = r"""(?!\\*["']?(?:[01]|true|false|yes|no|on|off|null|none)\\*["']?(?:[\s,;}&<]|$))"""
+# A quoted value goes up to its closing quote, spaces and all, and \" is the quote
+# of JSON held inside a string.
 RE_KEYVAL = re.compile(
-    r'(?i)\b(' + "|".join(re.escape(k) for k in SECRET_KEYS) + r')(\s*[=:]\s*"?)([^"\s<>&]+)')
+    r"""(?im)(?<![\w.-])(?<!/etc/)(""" + _KEY + r""")(\\*["']?\s*[=:]\s*)""" + _PLAIN +
+    r"""(?:(\\+")[^"\r\n]*"?|(")(?:\\.|[^"\\\r\n])*"?|(')[^'\r\n]*'|[^"\s<>&]+)""")
+RE_ELEMENT = re.compile(
+    r"(?i)(<(?:[\w-]+:)?" + _KEY + r"(?:\s[^<>\r\n]*)?>)[^<\r\n]+")
+# These headers hold a scheme and then the credential, or several of them, so all
+# of the rest goes. RE_KEYVAL would stop after the word Bearer.
+RE_HEADER = re.compile(
+    r"""(?i)\b((?:authorization|cookie)\\*["']?\s*[=:]\s*\\*["']?)[^"'\r\n]+""")
+RE_BEARER = re.compile(r"(?i)\b(bearer\s+)[\w.~+/=-]{16,}")
 RE_EMAIL = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
 RE_IPV4 = re.compile(r'\b(?:\d{1,3}\.){3}\d{1,3}\b')
+# Any run of hex digits and colons is a candidate, and ipv6() decides, since clock
+# times and C++ names have colons too.
+RE_IPV6 = re.compile(r'(?<![0-9A-Za-z_])(?=[0-9A-Fa-f]*:[0-9A-Fa-f]*:)[0-9A-Fa-f:]++(?!\w)')
 RE_MAC = re.compile(r'\b(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}\b')
 RE_LONGHEX = re.compile(r'\b[0-9a-fA-F]{32,}\b')           # keys/tokens/GUID blobs
 # A path ends at a character that cannot occur in a filename, not at the first
@@ -112,19 +135,60 @@ RE_LONGHEX = re.compile(r'\b[0-9a-fA-F]{32,}\b')           # keys/tokens/GUID bl
 # plus control characters, so a match runs to the end of a log line. Trailing text
 # on the line can be swallowed into the last hashed component. That loses some
 # detail, and the alternative is publishing filenames.
-RE_WINPATH = re.compile(r'\b([A-Za-z]):(\\[^"<>|*?\t\r\n]*)')
+#
+# Windows' own folders and the client's hold no user-chosen names, and the client's
+# logs name its own files in nearly every error. Such a path ("system") stays
+# readable up to the first space and the rest of the line is matched afresh, so a
+# user's path further along is still hashed. If more folders follow the space it is
+# not one of the client's, and is hashed whole. Windows\Temp is left out because
+# any program can put a user's file there.
+#
+# The secret patterns run first and can leave a marker inside a name, as in
+# "session_token=<redacted>\Jane Smith". A path carries on over one, so the rest
+# of the name is hashed too.
+_RUN = r"""(?:[^"<>|*?\t\r\n]|<(?:redacted(?:-hex)?|email|mac|host)>)*"""
+_STOP = r"""\s\x00"'<>|*?:,;=()"""
+RE_WINPATH = re.compile(
+    r"""(?P<system>\b(?i:C:\\+(?:Windows(?!\\+Temp\b)(?!\ )|Program\ Files(?:\ \(x86\))?\\+Backblaze|ProgramData\\+Backblaze))
+            (?:\\+[^\\""" + _STOP + r"""]++)*+ \\*+ (?![^\\""" + _STOP + r"""])
+            (?!\ [^\\:"<>|*?\t\r\n]*\\))
+      |\b(?P<drive>[A-Za-z]):(?P<rest>\\""" + _RUN + r""")""", re.X)
 # Any absolute path is a candidate rather than an allowlist of roots. Users mount
 # backup volumes at container paths of their own naming, which the README
 # documents, and those names describe the data. unix_path() below decides which
-# components stay readable. The two lookbehinds keep URLs out: ':' blocks the
-# first slash of '://' and ':/' blocks the second.
-RE_UNIXPATH = re.compile(r'(?<![\w.:])(?<!:/)(/[^"<>|*?\t\r\n:/][^"<>|*?\t\r\n]*)')
-
+# components stay readable.
+#
 # Container-internal roots carry no user-chosen names, so they stay readable and
 # process listings and tool paths remain legible.
 SYSTEM_ROOTS = {"bin", "boot", "config", "defaults", "dev", "etc", "init", "lib",
-                "lib64", "opt", "proc", "root", "run", "sbin", "srv", "sys",
-                "tmp", "usr", "var"}
+                "lib64", "opt", "proc", "root", "run", "sbin", "sys", "tmp",
+                "usr", "var"}
+# Such a path ("system") stays readable up to the first space, and the rest of the
+# line is matched afresh: ps, df and most log lines have a second path after the
+# first. A bare root with words after it may be a folder like "/run photos", so it
+# is hashed.
+#
+# Some places under those roots do hold the user's own names: a mapped drive or a
+# Windows user folder seen through the Wine prefix, and a volume's name or label.
+# There the "area" is kept and everything below it hashed. A slash may be doubled,
+# as WINEPREFIX ends in one.
+#
+# URLs are kept out: a slash with another after it never starts a path, and the
+# lookbehind blocks the second slash of '://'. One slash after a colon does start a
+# path, as in an NFS source, host:/volume1/Name.
+RE_UNIXPATH = re.compile(
+    r"""(?<![\w.])(?<!:/)(?:
+        (?P<area>/config/+(?:[^\s/]+/+)*?
+                 (?i:dosdevices/+[d-z]:|(?:drive_c|dosdevices/+c:)/+users)
+                |/dev/+(?:mapper|disk/+by-[a-z]+)
+        )/+(?=[^\s/])(?P<below>""" + _RUN + r""")
+      |(?P<system>/(?:""" + "|".join(sorted(SYSTEM_ROOTS)) + r""")
+            (?:/(?:Program\ Files\ \(x86\)(?=/)|[^""" + _STOP + r"""]|(?<=/dosdevices/[a-zA-Z]):)*+
+              |(?=[\ \t]+[-/|]|[\ \t]*$|[\x00"'<>|*?:,;=()])))
+      |(?P<path>/(?![:/])(?=[^"<>|*?\t\r\n]|<(?:redacted|email|mac|host))""" + _RUN + r"""))""", re.X | re.M)
+# The server in host:/path. Only a name with a dot in it, as "error:/path" has the
+# same shape.
+RE_REMOTE = re.compile(r"(?<![\w./:@-])[\w-]+(?:\.[\w-]+)+(?=:/[^/\s])")
 # Conventional mount roots identify the mount without naming anyone, so the root
 # stays readable and everything below it is hashed.
 MOUNT_ROOT = re.compile(r'^(drive_[a-z]|mnt|media|home|Users)$')
@@ -143,26 +207,47 @@ exe msi dll sys log xml json ini cfg conf dat db sqlite tmp lck srt sub vtt
 
 SAFE_IPS = {"127.0.0.1", "0.0.0.0", "255.255.255.255"}
 
+def ipv6(m):
+    """<ip> for an IPv6 address, anything else unchanged. Logs run an address
+    into the punctuation after it, or into a ninth group that is the port."""
+    run = m.group(0)
+    lead = ":" if run.startswith(":") and not run.startswith("::") else ""
+    body = run[len(lead):]
+    groups = [g for g in body.split(":") if g]
+    # ::1 names no one, and a::b with no digit in it is a C++ name.
+    if len(groups) < 2 or not any(c.isdigit() for c in body):
+        return run
+    for addr in (body, body.rstrip(":"), ":".join(body.split(":")[:8])):
+        try:
+            ipaddress.IPv6Address(addr)
+        except ValueError:
+            continue
+        return lead + "<ip>" + body[len(addr):]
+    return run
+
 def sanitise(text, h):
     """Redact secrets and replace real paths with per-component keyed hashes."""
-    def win_path(m):
-        # rstrip so a trailing space cannot produce a different hash for the same file
-        drive, rest = m.group(1), m.group(2).rstrip()
-        parts = [p for p in re.split(r'\\+', rest) if p]
+    def hash_parts(parts):
         last = len(parts) - 1
-        return drive + ":\\" + "\\".join(
-            hash_component(p, h, is_last=(i == last)) for i, p in enumerate(parts))
+        return [hash_component(p, h, is_last=(i == last)) for i, p in enumerate(parts)]
+
+    def win_path(m):
+        if m.group("system"):
+            return m.group(0)
+        # rstrip so a trailing space cannot produce a different hash for the same file
+        drive, rest = m.group("drive"), m.group("rest").rstrip()
+        return drive + ":\\" + "\\".join(hash_parts([p for p in re.split(r'\\+', rest) if p]))
 
     def unix_path(m):
-        parts = [p for p in m.group(1).rstrip().strip("/").split("/") if p]
+        if m.group("system"):
+            return m.group(0)                      # container-internal: leave verbatim
+        parts = [p for p in (m.group("below") or m.group("path")).rstrip().split("/") if p]
+        if m.group("area"):
+            return "/".join([m.group("area")] + hash_parts(parts))
         if not parts:
-            return m.group(1)
+            return m.group(0)
         head, tail = parts[0], parts[1:]
-        if head in SYSTEM_ROOTS:
-            return m.group(1)                      # container-internal: leave verbatim
-        last = len(tail) - 1
-        hashed_tail = [hash_component(p, h, is_last=(i == last))
-                       for i, p in enumerate(tail)]
+        hashed_tail = hash_parts(tail)
         if MOUNT_ROOT.match(head):
             return "/" + "/".join([head] + hashed_tail)
         # A user-named root such as /Kids_Photos_2019 is itself a name, so it is
@@ -170,15 +255,21 @@ def sanitise(text, h):
         return "/" + "/".join([hash_component(head, h, is_last=not tail)] + hashed_tail)
 
     def keyval(m):
-        return m.group(1) + m.group(2) + "<redacted>"
+        quote = m.group(3) or m.group(4) or m.group(5) or ""
+        return m.group(1) + m.group(2) + quote + "<redacted>" + quote
 
+    text = RE_HEADER.sub(r"\1<redacted>", text)
+    text = RE_BEARER.sub(r"\1<redacted>", text)
+    text = RE_ELEMENT.sub(r"\1<redacted>", text)
     text = RE_KEYVAL.sub(keyval, text)
     text = RE_EMAIL.sub("<email>", text)
     text = RE_MAC.sub("<mac>", text)
     text = RE_LONGHEX.sub("<redacted-hex>", text)
     text = RE_WINPATH.sub(win_path, text)
+    text = RE_REMOTE.sub("<host>", text)
     text = RE_UNIXPATH.sub(unix_path, text)
     text = RE_IPV4.sub(lambda m: m.group(0) if m.group(0) in SAFE_IPS else "<ip>", text)
+    text = RE_IPV6.sub(ipv6, text)
     return text
 
 def hash_component(part, h, is_last=False):
@@ -233,29 +324,7 @@ def _bzcli_settings():
     try:
         p = subprocess.run(["wine", "bzcli.exe", "report", "-v", "/settings"],
                             cwd=bbdir, env=env, capture_output=True, text=True, timeout=60)
-        text = (p.stdout or "") + (p.stderr or "")
-        # online_hostname is the name this machine shows under at
-        # backblaze.com, and sanitise() does not hash it: it is a bare
-        # value rather than a path, so it would reach a bundle whole. A
-        # bundle is meant to be safe to post in public, and a machine
-        # name is often a person's or a company's. Redacted by value, not
-        # by whole line: bzcli can emit this report as compact single-line
-        # JSON, and a whole-line match there would erase every sibling
-        # setting on that line along with it.
-        text = re.sub(r'("online_hostname"\s*:\s*)"[^"]*"',
-                      r'\1"<hidden>"', text)
-        # RE_KEYVAL further down only matches an *unquoted* key ("key:
-        # value" or "key=value"). A JSON key is quoted ("hguid": "..."),
-        # so the character right after the key is the key's closing
-        # quote, not "=" or ":", and RE_KEYVAL's match never starts.
-        # bzcli's settings report is JSON, so every name in SECRET_KEYS
-        # needs this same by-value redaction here, before this text
-        # reaches sanitise() and RE_KEYVAL gets a pass at a shape it
-        # cannot see.
-        text = re.sub(
-            r'(?i)"(' + "|".join(re.escape(k) for k in SECRET_KEYS) + r')"(\s*:\s*)"[^"]*"',
-            r'"\1"\2"<redacted>"', text)
-        return text
+        return (p.stdout or "") + (p.stderr or "")
     except Exception as e:
         return "command failed: %s\n" % e
 
@@ -265,17 +334,24 @@ def build_items():
         ("container/versions.txt", "image, Wine and client versions", lambda: run("bb-version")),
         ("container/health.txt", "backup health status", lambda: run("bb-health")),
         ("container/doctor.txt", "installation check", lambda: run("bb-doctor")),
-        ("container/os.txt", "kernel and distribution", lambda: run("uname -a; cat /etc/os-release")),
+        ("container/os.txt", "kernel and distribution",
+         # Not uname -a: it prints the machine's name.
+         lambda: run("uname -srmo; cat /etc/os-release")),
         ("container/env.txt", "container settings (values of unknown vars are hidden)", collect_env),
         ("container/processes.txt", "running processes", lambda: run("ps -ef 2>/dev/null || cat /proc/*/cmdline")),
         ("container/memory.txt", "host memory and swap", lambda: run("cat /proc/meminfo")),
         ("container/cgroup.txt", "container memory limits and usage",
          lambda: run("cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max 2>/dev/null; "
                      "cat /sys/fs/cgroup/memory/memory.usage_in_bytes 2>/dev/null")),
-        ("container/disk.txt", "disk usage", lambda: run("df -h")),
+        # Without the source column: a ZFS dataset, an NFS export or a volume is
+        # named by the user, and few of them look like a path. The mount point is
+        # last because a path is hashed up to the end of its line.
+        ("container/disk.txt", "disk usage",
+         lambda: run("df -h --output=fstype,size,used,avail,pcent,target")),
         ("container/drives.txt", "mapped drives", lambda: run("ls -la /config/wine/dosdevices/ 2>/dev/null")),
         ("backblaze/startapp.log", "container startup log",
-         lambda: tail_file("/config/wine/dosdevices/c:/backblaze-wine-startapp.log")),
+         lambda: tail_file(os.environ.get("STARTUP_LOGFILE")
+                           or "/config/wine/dosdevices/c:/backblaze-wine-startapp.log")),
         # Stage, percentages, byte counts and the client's timestamps, and no
         # names. Its age against the transmit log shows whether an inherit the
         # page reports is still running.
@@ -304,7 +380,7 @@ def build_items():
 KNOWN_ENV = ("APP_NAME", "DOCKER_IMAGE_VERSION", "WINEARCH", "WINEPREFIX", "WINEDEBUG",
              "DISPLAY_WIDTH", "DISPLAY_HEIGHT", "DISABLE_AUTOUPDATE", "FORCE_LATEST_UPDATE",
              "DISABLE_VIRTUAL_DESKTOP", "ENABLE_WATCHDOG", "TZ", "LANG", "UMASK",
-             "USER_ID", "GROUP_ID", "CLEAN_TMP_DIR", "APP_NICENESS")
+             "USER_ID", "GROUP_ID", "CLEAN_TMP_DIR", "APP_NICENESS", "STARTUP_LOGFILE")
 def collect_env():
     out = []
     for k in sorted(os.environ):

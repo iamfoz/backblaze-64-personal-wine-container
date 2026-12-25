@@ -514,7 +514,19 @@ for _n, _v in _saved.items():
 # was put down as a day's work, and one that waited out a pause was charged for
 # the wait. Uploads are simulated here at 1 MB/s each, so the truth is known.
 _MB = 1048576
-bbdata.MPLOG = os.path.join(FIX, "multipart.log")
+# The monitor only reads. It used to append every large file's full path to a log
+# in /tmp that nothing trimmed or read.
+_opened_to_write = []
+
+
+def _reading_only(path, mode="r", *a, **kw):
+    if set(mode) & set("wax+"):
+        _opened_to_write.append(path)
+        return io.StringIO()
+    return open(path, mode, *a, **kw)
+
+
+bbdata.open = _reading_only
 _AFTER_ETA = ("_eta_trend", "milestones", "progress_history", "completion", "first_backup")
 
 
@@ -608,6 +620,8 @@ for _what, _files, _slots, _secs_run, _more in (
        "ETA, %s: %.2f to %.2f times the truth" % (_what, _low, _high))
     if "start" in _more:
         ok(0 < _longest < 120, "and a film sent across midnight shows the time it took (%d s)" % _longest)
+ok(not _opened_to_write, "nothing the monitor does on a poll writes a file: %r" % _opened_to_write[:2])
+del bbdata.open
 bbdata._inflight = {}
 del bbdata._recent[:]
 bbdata._completed_hist.clear()
@@ -1669,7 +1683,10 @@ except ValueError:
 _rec, _secret = bbapi.create("laptop", ["read"])
 bbapi.set_enabled(False)
 bbnotify.save({"endpoints": [{"kind": "ntfy", "label": "phone", "url": "https://example.invalid/topic",
-                              "auth": "bearer", "token": "tok-123", "user": "", "template": ""}],
+                              "auth": "bearer", "token": "tok-123", "user": "", "template": ""},
+                             {"kind": "custom", "label": "pager", "url": "https://example.invalid/send",
+                              "auth": "none", "token": "", "user": "",
+                              "template": '{"token": "app-key-1", "message": "{message}"}'}],
                "events": {"frozen": False, "milestone": True}, "skipped_threshold": 7})
 bbquiet.save({"enabled": True, "windows": [{"days": [0, 4], "start": "22:00", "end": "07:00"}]})
 bbdismiss.dismiss("licence", "Backblaze reports the licence as trial_expired")
@@ -1689,6 +1706,8 @@ ok(_plain["omitted"] == ["api_keys", "notifications"] and "secrets" not in _plai
 ok(_plain["sections"]["notifications"]["endpoints"][0]["url"] == "" and
    _plain["sections"]["notifications"]["endpoints"][0]["token"] == "",
    "and the endpoints carry no URL or token")
+ok("app-key-1" not in json.dumps(_plain) and _plain["sections"]["notifications"]["endpoints"][1]["label"] == "pager",
+   "nor the body template, where some services take their key, though the label stays")
 ok("tok-123" not in json.dumps(_sealed) and "example.invalid" not in json.dumps(_sealed)
    and _rec["id"] in json.dumps(bbapi._read()) and _rec["id"] not in json.dumps(_sealed["sections"]),
    "with a passphrase nothing secret is readable in the file")
@@ -1709,6 +1728,7 @@ ok(bbapi._read()[0]["hash"] == _rec["hash"] and bbapi._read()[0]["label"] == "la
 ok(bbapi.verify(_secret, "read") is not None,
    "the same key string authenticates against the restored record")
 _n = bbnotify.load()
+ok("app-key-1" in _n["endpoints"][1]["template"], "a passphrase brings the body template back whole")
 ok(_n["endpoints"][0]["token"] == "tok-123" and _n["endpoints"][0]["url"] == "https://example.invalid/topic"
    and _n["events"]["frozen"] is False and _n["skipped_threshold"] == 7, "notification endpoints, events and threshold are restored")
 ok(bbquiet.load() == {"enabled": True, "windows": [{"days": [0, 4], "start": "22:00", "end": "07:00"}]},

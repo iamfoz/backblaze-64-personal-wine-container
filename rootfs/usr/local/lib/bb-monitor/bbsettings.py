@@ -181,11 +181,12 @@ def export(passphrase=None, build=None):
         doc["secret_sections"] = list(SECRET_SECTIONS)
     else:
         # The endpoints minus everything that identifies or authenticates: a
-        # reminder of what was set up, not enough to send to it.
+        # reminder of what was set up, not enough to send to it. The body template
+        # is left out as well: some services take their key in the body.
         doc["sections"]["notifications"]["endpoints"] = [
             {"id": e.get("id"), "label": e.get("label"), "kind": e.get("kind"),
              "url": "", "auth": e.get("auth", "none"), "user": "", "token": "",
-             "template": e.get("template", "")}
+             "template": ""}
             for e in notify["endpoints"]]
         doc["omitted"] = list(SECRET_SECTIONS)
     return doc
