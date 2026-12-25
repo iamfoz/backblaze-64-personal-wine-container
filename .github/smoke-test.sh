@@ -116,6 +116,17 @@ docker exec "$NAME" sh -c 'curl -fsS http://127.0.0.1:5800/monitor/manage/wine' 
     || fail "the Wine patches endpoint did not answer"
 echo "   Settings tab served"
 
+# The API's event stream never ends, so nginx must pass it on as it is written.
+# It held the whole response back, and a consumer on port 5800 received nothing.
+# curl's exit code is 28 here by design: the stream is cut off after five seconds.
+echo "== checking the event stream arrives through nginx =="
+key="$(docker exec "$NAME" bb-apikey create --label smoke --scope read | awk '/^ *bb64_/ {print $1}')"
+[ -n "$key" ] || fail "bb-apikey did not print a key"
+stream="$(docker exec "$NAME" curl --noproxy "*" -sN --max-time 5 -H "Authorization: Bearer $key" \
+    http://127.0.0.1:5800/api/v1/events || true)"
+printf '%s\n' "$stream" | grep -q "bb64 events" \
+    || fail "/api/v1/events delivered nothing through nginx within five seconds"
+
 echo "== checking the diagnostic tools run =="
 docker exec "$NAME" bb-report --list | grep -q "would collect" \
     || fail "bb-report --list did not describe what it collects"
