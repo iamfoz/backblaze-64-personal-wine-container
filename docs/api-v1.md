@@ -309,6 +309,7 @@ format it for the consumer's locale.
 | `time` | int | When the container took this snapshot, epoch seconds. |
 | `poll_interval_seconds` | number | How often the container refreshes. A faster poll gives nothing more. |
 | `state` | string | What the client reports it is doing. It reads `Paused` during a pause, and `Checking` while the client re-checks files it has already sent, when nothing is being uploaded and no thread runs. |
+| `setup` | object, null | How far the first sign-in has got. See below. `null` before the first reading. |
 | `paused` | bool | Whether a backup is paused. Use this field to draw a pause button. |
 | `threads` | int | Upload threads currently running. |
 | `rate_bytes_per_sec` | int | Current upload rate. |
@@ -320,6 +321,21 @@ format it for the consumer's locale.
 | `last_backup_days` | number, null | Days since a backup completed. |
 | `upload_pod` | string, null | The storage host in use. |
 | `compress_saved_bytes` | int, null | Bytes saved by compression. |
+
+### `setup`
+
+Whether anybody has signed in to Backblaze yet. Before that, `state` reads `Idle` and the
+figures are zeros, as they do for a backup with nothing to do.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `signed_in` | bool | `true` once an account has been signed in. Nothing is backed up before that. |
+| `stage` | string | `installing`, `sign_in`, `closed` or `signed_in`. |
+
+- `installing`: the client is being downloaded, or a failed download is waiting to be tried again.
+- `sign_in`: Backblaze's installer is open on the desktop and asks for the account.
+- `closed`: the installer was closed before anybody signed in.
+- `signed_in`: the setup is done.
 
 ### `activity`
 

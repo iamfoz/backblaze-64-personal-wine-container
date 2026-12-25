@@ -215,6 +215,21 @@ ok "HANG" "$(run)" "a stuck push child with the service down reads as HANG, not 
 mkproc "bzbui.exe -noquiet"; procage 100 600
 ok "DOWN" "$(run)" "with no pass to stop the outage reads as DOWN"
 
+# 27b. before the first sign-in the OK says what it waits for, with OK still the
+#      first word, and nothing else changes. Either file ends it.
+rm -f "$BZ/bzinfo.xml" "$BZ/bzreports/bzserv_version.txt"; mkproc; : > "$LOGF"
+got="$("$FX/bb-health")"; code=$?
+ok "0 1" "$code $(printf '%s\n' "$got" | grep -c '')" "not signed in: exits 0 with one line"
+case "$got" in "OK "*sign-in*Desktop*) got=yes ;; esac
+ok "yes" "$got" "not signed in: OK, then where to sign in"
+echo '<bzinfo/>' > "$BZ/bzinfo.xml"
+ok "OK" "$("$FX/bb-health")" "an account: OK and nothing else"
+rm "$BZ/bzinfo.xml"; echo 10.0.1.1069 > "$BZ/bzreports/bzserv_version.txt"
+ok "OK" "$("$FX/bb-health")" "a version file and no account: OK and nothing else"
+rm "$BZ/bzreports/bzserv_version.txt"
+mkproc "bztransmit.exe -threadpush foo.xml"; old "$LOGF"
+ok "HANG" "$(run)" "not signed in does not hide a fault"
+
 # 28. every state the check can print is in its own help and in both documents
 for s in $(grep -oE '^ *echo "[A-Z]+' "$SRC" | tr -dc 'A-Z\n' | sort -u); do
     ok 1 "$(sh "$SRC" --help | grep -c "^  $s ")" "$s is in the help text"

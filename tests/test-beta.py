@@ -1622,6 +1622,7 @@ def _poll(at, up):
     return sch.last and sch.last["action"]
 
 
+_signed_in, bbdata.signed_in = bbdata.signed_in, lambda: False
 _before = (bbweb._quiet, bbweb._refresh_client, bbweb.bbnotify.observe, bbconfig.available, bbconfig._client_launched)
 bbweb._quiet, bbweb._refresh_client, bbweb.bbnotify.observe = sch, lambda: None, lambda api: []
 bbconfig.available = lambda: True
@@ -1629,6 +1630,8 @@ try:
     _seq = bbweb._events_seq
     ok(_poll(IN, False) is None and not sch.active, "a start inside a window sends nothing before the client is up")
     ok(bbweb._events_seq == _seq + 1, "and the rest of the poll goes on without it")
+    ok(_poll(IN + 20, True) is None and not sch.active, "nor to a client with no account, whose installer was closed")
+    bbdata.signed_in = lambda: True
     ok(_poll(IN + 30, True) == "pause" and rang.wait(5) and seen == ["pause"], "the pause goes out once the client is up")
     rang.clear()
     ok(_poll(OUT, False) == "pause" and sch.active,
@@ -1639,6 +1642,7 @@ try:
     ok(sch.acted_at == OUT + 600 and not sch.active, "and only once")
 finally:
     (bbweb._quiet, bbweb._refresh_client, bbweb.bbnotify.observe, bbconfig.available, bbconfig._client_launched) = _before
+    bbdata.signed_in = _signed_in
 
 # ---- the licence in words, and an inherit in progress ----------------------------------
 # The client's licence status is a token with a GMT stamp glued on. A date ahead
@@ -3086,7 +3090,7 @@ def _full_payload():
     bt.update(eta_seconds=(bt["total"] - bt["done"]) / 700001.0, eta_samples=9)
     act = bbdata.activity()
     pause = dict(bbdata.pause_state(), draining=False)
-    d = {"state": "Transmitting", "backup": bt, "threads": 4, "rate": 1.5, "sess": 7, "chunks": 2,
+    d = {"state": "Transmitting", "setup": {"signed_in": False, "stage": "sign_in"}, "backup": bt, "threads": 4, "rate": 1.5, "sess": 7, "chunks": 2,
          "mem": (1, 2, 50.0, 3), "swap": (1, 2, 50.0), "memory_by_process": [{"name": "bzfilelist", "rss_bytes": 1}],
          "scan": bbdata.scan_progress(True), "activity": act, "pause": pause, "pause_label": bbdata.pause_label(pause),
          "inherit": bbdata.inherit(text='inherit_stage="tbs_downloading" prog_out_of_thousand="305" '
@@ -3854,7 +3858,9 @@ try:
     _st, _got = _post("/manage/quiet/pause", '{"hours": 4}')
     ok(_st == 200 and abs(_got["state"]["pause_until"] - time.time() - 4 * H) < 30 and _got["state"]["waiting"] is True,
        "a pause can be asked for before the client is up, and says that it waits")
-    bbconfig._client_launched = lambda: True
+    bbconfig._client_launched, bbdata.signed_in = lambda: True, lambda: False
+    ok(_post("/manage/quiet/pause", '{"hours": 4}')[1]["state"]["waiting"] is True, "and before anybody has signed in to it")
+    bbdata.signed_in = lambda: True
     _st, _got = _post("/manage/quiet/pause", '{"at": "07:00"}')
     ok(_got["state"]["pause_until_str"].endswith("07:00") and _got["state"]["waiting"] is False and "clock" in _got,
        "a time of day is read on the container's clock")
@@ -3881,6 +3887,7 @@ finally:
     sys.stderr = _err
     _httpd.shutdown(); _httpd.server_close()
     (bbweb._quiet, bbweb._latest, bbweb.bbctl.run, bbweb.bbctl.available, bbconfig.available, bbconfig._client_launched) = _before
+    bbdata.signed_in = _signed_in
     bbquiet.save(_conf_before)
     if os.path.exists(bbquiet.STATE):
         os.unlink(bbquiet.STATE)
@@ -3951,6 +3958,103 @@ settle().then(poll).then(function(){
                  "Paused until Thu 05:30. Quiet hours cover that time, so the backup stays paused until Thu 07:00.",
                  "Backup resuming. The pause is over, and the backup is being started again."],
        "the Status tab agrees: %r" % _said)
+# ---- before the first sign-in ---------------------------------------------------------
+# Three states that used to read as an idle backup. What tells them apart is on
+# the disk and in the process table, so both are stood up here.
+_kept = [(bbdata, n, getattr(bbdata, n)) for n in ("BZINFO", "RPTS", "PROC", "CLIENT_LAUNCHED")]
+_su = os.path.join(FIX, "sign-in")
+os.makedirs(_su + "/rpts")
+os.makedirs(_su + "/proc")
+bbdata.BZINFO, bbdata.RPTS = _su + "/bzinfo.xml", _su + "/rpts"
+bbdata.PROC, bbdata.CLIENT_LAUNCHED = _su + "/proc", _su + "/launched"
+
+
+def _procs(*cmdlines):
+    shutil.rmtree(_su + "/proc")
+    os.makedirs(_su + "/proc/self")
+    for i, cmd in enumerate(cmdlines):
+        os.makedirs("%s/proc/%d" % (_su, 100 + i))
+        with open("%s/proc/%d/cmdline" % (_su, 100 + i), "wb") as fh:
+            fh.write(cmd)
+
+
+def _stage():
+    st = bbdata.setup_state()
+    return st["stage"] if st["signed_in"] == (st["stage"] == "signed_in") else st
+
+
+try:
+    _procs(b"find\0/x\0-iname\0bzdoinstall.exe\0",
+           b"Z:\\usr\\local\\lib\\installer-redraw.exe\0bzdoinstall.exe\0-doinstall\0")
+    ok(_stage() == "installing", "no client yet: being installed, and a program that only names the installer is not it")
+    for _cmd in (b"bzdoinstall.exe\0-doinstall\0C:\\bzextract\0", b"C:\\bzextract\\bzdoinstall.exe\0-doinstall\0",
+                 b"/config/wine/drive_c/bzextract/bzdoinstall.exe\0"):
+        _procs(_cmd)
+        ok(_stage() == "sign_in", "the installer is open: %r" % _cmd)
+    _procs(b"C:\\Program Files\\Backblaze\\bzbui.exe\0-noquiet\0")
+    ok(_stage() == "installing", "a client on the disk is not a closed installer until start-up has launched it")
+    open(bbdata.CLIENT_LAUNCHED, "w").close()
+    ok(_stage() == "closed", "the installer was closed before the sign-in")
+    _d = bbdata.gather(None)
+    ok(_d["setup"] == {"signed_in": False, "stage": "closed"}, "every snapshot carries it")
+    ok(bbweb.snapshot_to_json(dict(_d))["setup"] == _d["setup"], "the Monitor's page gets it")
+    _keep_latest, bbweb._latest = bbweb._latest, bbweb.snapshot_to_json(dict(_d))
+    _srv = bbweb.ThreadingHTTPServer(("127.0.0.1", 0), bbweb.Handler)
+    threading.Thread(target=_srv.serve_forever, daemon=True).start()
+    _con = http.client.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=10)
+    _con.request("GET", "/manage/status")
+    ok(json.loads(_con.getresponse().read()).get("setup") == _d["setup"], "and so does the Status tab")
+    _con.close(); _srv.shutdown(); _srv.server_close()
+    bbweb._latest = _keep_latest
+    ok(bbweb.api_v1_payload(dict(_d, state="Idle"))["state"] == "Idle", "the API's state field keeps its old value")
+    _procs(b"bzdoinstall.exe\0")
+    for _file in (bbdata.BZINFO, bbdata.RPTS + "/bzserv_version.txt"):
+        open(_file, "w").close()
+        ok(_stage() == "signed_in", "either file is a sign-in, whatever is running: %s" % os.path.basename(_file))
+        os.remove(_file)
+finally:
+    for _mod, _n, _v in _kept:
+        setattr(_mod, _n, _v)
+
+# bb-health's longer OK, through each of its readers in Python and the pages.
+_line = re.findall(r'^ *echo "(\w+ [^"$]*sign-in[^"$]*)"', open(os.path.join(BETA, "bin", "bb-health"), encoding="utf-8").read(), re.M)[0]
+ok(_line.startswith("OK "), "bb-health waiting for the sign-in is still an OK: %r" % _line)
+_cond = bbnotify.conditions({"ok": True}, _line)
+ok(_cond["stalled"] is False, "the notifier does not take the longer OK for a stall")
+_was, _fired = {n: getattr(bbnotify, n) for n in ("health_verdict", "BB_HEALTH", "_state_load", "_state_save")}, []
+_mem = {}
+try:
+    bbnotify.BB_HEALTH = __file__        # observe() asks only whether it exists
+    bbnotify._state_load = lambda: json.loads(json.dumps(_mem))
+    bbnotify._state_save = lambda st: _mem.update(st)
+    for _verdict in ("OK", _line, "OK", "HANG 25 min", _line):
+        bbnotify.health_verdict = lambda: _verdict
+        _fired.append(len(bbnotify.observe({"ok": True, "build": "x"}, dict(bbnotify.load(), events={"stalled": True}),
+                                           deliver=lambda *a, **k: None)))
+finally:
+    for _n, _v in _was.items():
+        setattr(bbnotify, _n, _v)
+ok(_fired[:4] == [0, 0, 0, 1], "it fires nothing for that line, and still fires for a real stall: %r" % _fired)
+_smoke = open(os.path.join(HERE, "..", ".github", "smoke-test.sh"), encoding="utf-8").read()
+_pat = re.search(r'\[\[ "\$status" == ([^]]+) \]\] \|\| fail "bb-health should', _smoke).group(1)
+ok(subprocess.run(["bash", "-c", 'status="$1"; [[ "$status" == %s ]]' % _pat, "x", _line]).returncode == 0,
+   "the image's smoke test accepts it")
+
+for _name in ("STATUS_HTML", "INDEX_HTML"):
+    ok(re.search(r'<div [^>]*id="setup"[^>]* hidden>', getattr(bbweb, _name)) and "showSetup(" in getattr(bbweb, _name),
+       "%s has the sign-in panel, hidden until it is needed" % _name)
+if shutil.which("node"):
+    _said = _js(bbweb.STATUS_HTML, ["esc", "setupHtml"],
+                "return ['installing', 'sign_in', 'closed', '<b>'].map(function(s){ return setupHtml({stage: s}); });")
+    ok(len(set(_said)) == 4 and all('href="/?tab=desktop" target="_top"' in s for s in _said),
+       "each stage has its own words and a link to the desktop: %r" % (_said,))
+    ok("<b>" not in _said[3], "and nothing from the payload reaches the page as it is")
+    ok(_js(bbweb.STATUS_HTML, ["setupPending"],
+           "return [null, undefined, {signed_in: true}, {signed_in: false}].map(setupPending);")
+       == [False, False, False, True], "a payload without the field is not taken for a missing sign-in")
+    ok(_js(bbweb.TOOLS_HTML, ["cls"], "return ['OK', %s, 'OKAY'].map(cls);" % json.dumps(_line)) == ["ok", "ok", "heading"],
+       "the Tools tab colours the longer OK as an OK")
+ok(set(bbdata.SETUP_LINES) == {"installing", "sign_in", "closed"}, "the terminal monitor has a line for each stage but the last")
 
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))

@@ -153,7 +153,8 @@ done
 echo "== checking health reporting =="
 status="$(docker exec "$NAME" bb-health)" \
     || fail "bb-health exited non-zero on a freshly started container: ${status:-}"
-[ "$status" = "OK" ] || fail "bb-health should report OK on a fresh container, got: $status"
+# Nobody has signed in here, and it says so after the OK.
+[[ "$status" == "OK "*"sign-in"* ]] || fail "bb-health should report OK, waiting for the sign-in, on a fresh container, got: $status"
 
 # The watchdog service must start (so it is there when someone enables it) but stay
 # dormant unless asked for. The state file proves both: that the service ran at all,

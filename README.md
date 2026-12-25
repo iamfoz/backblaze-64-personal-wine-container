@@ -104,6 +104,8 @@ services:
 
 4. Wait while Backblaze looks through your drives, then select **OK**.
 
+Until you've signed in, the Monitor and Status tabs say whether Backblaze is still being downloaded, its installer is waiting for you, or the installer was closed.
+
 ### After you sign in
 
 In the Backblaze window, open **Settings**:
@@ -272,7 +274,7 @@ Docker's health status for the container shows the state of the backup itself. A
 
 | State | Meaning |
 |---|---|
-| `OK` | Nothing is wrong. An idle, new or signed-out container is healthy. |
+| `OK` | Nothing is wrong. An idle, new or signed-out container is healthy. Until you sign in, it also says where to do that. |
 | `HANG` | A backup is stuck on an upload that will never finish. |
 | `DOWN` | Backblaze's background service has stopped. The container restarts it within five minutes. |
 | `WEDGE` | A leftover lock file stops new backups from starting. This follows a crash, a restart in the middle of a backup, or running out of memory. |

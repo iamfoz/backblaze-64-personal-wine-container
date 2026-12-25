@@ -50,6 +50,63 @@ RPTS = BZ + "/bzreports"
 RPTLOG = BZ + "/bzlogs/bzreports_lastfilestransmitted"
 BZINFO = BZ + "/bzinfo.xml"
 
+
+def signed_in():
+    """Whether an account was ever signed in, as install_unfinished in
+    startapp.sh decides it: either file is enough."""
+    return os.path.exists(BZINFO) or os.path.exists(RPTS + "/bzserv_version.txt")
+
+
+# ---- before the first sign-in ---------------------------------------------
+# Left by startapp.sh when it launches the client, and taken away while it
+# downloads or installs. The client's program file cannot say which it is: it is
+# on the disk from the first try on, also while a later start downloads again.
+CLIENT_LAUNCHED = "/tmp/.bb-client-launched"
+
+# One line for the terminal monitor. The web pages have room to say more.
+SETUP_LINES = {
+    "installing": "Not signed in yet: Backblaze is being downloaded and installed",
+    "sign_in": "Not signed in yet: the installer is waiting on the Desktop tab",
+    "closed": "Not signed in yet: the installer was closed before the sign-in",
+}
+
+
+def _program_running(name):
+    """Whether a process is this program. Only the first word of its command line
+    counts, a Unix path or a Windows one: startapp.sh runs others that have the
+    name among their arguments."""
+    try:
+        pids = [p for p in os.listdir(PROC) if p.isdigit()]
+    except OSError:
+        return False
+    for p in pids:
+        try:
+            with open(os.path.join(PROC, p, "cmdline"), "rb") as fh:
+                program = fh.read().split(b"\0", 1)[0]
+        except OSError:
+            continue
+        if re.split(rb"[/\\]", program)[-1] == name:
+            return True
+    return False
+
+
+def setup_state():
+    """How far the first sign-in has got. {"signed_in": bool, "stage": s}, where s
+    is "signed_in", "installing" (being downloaded or tried again), "sign_in" (the
+    installer is open and asks for the account) or "closed" (it was closed first).
+    """
+    if signed_in():
+        stage = "signed_in"
+    elif _program_running(b"bzdoinstall.exe"):
+        stage = "sign_in"
+    elif os.path.exists(CLIENT_LAUNCHED):
+        stage = "closed"
+    else:
+        stage = "installing"
+    return {"signed_in": stage == "signed_in", "stage": stage}
+
+
+
 # The "seen" maps below are keyed by file path or file name and were only ever
 # added to. A first backup walks millions of files, so on a container the notes
 # describe as memory-tight that is a monitor process that grows all week. Each is
@@ -1590,6 +1647,7 @@ def gather(prev):
     o["mem"] = mem_info(host_total)
     o["memory_by_process"] = memory_by_process()
     o["backup"] = backup_totals()
+    o["setup"] = setup_state()
 
     threads, xmls, has_fl, has_bt = scan_procs()
     o["threads"] = threads

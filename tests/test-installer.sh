@@ -69,11 +69,13 @@ sleep(){
     [ "$(wc -l < "$FX/waits")" -lt 10 ] || exit 0
 }
 EOS
-# The script's own paths, then everything from its error handler to the end.
+# The script's own paths, then everything from its error handler to the end. What
+# it keeps in /tmp goes to the temporary folder.
 {
-    grep -E '^(local_version_file|account_file|install_exe_path)=' "$SRC"
+    grep -E '^(local_version_file|account_file|install_exe_path|client_launched)=|^rm -f "\$client_launched"' "$SRC"
     awk '/^# Function to handle errors/{on=1} on{print}' "$SRC"
-} >> "$FX/run.sh"
+} | sed "s#/tmp/#$FX/tmp/#" >> "$FX/run.sh"
+mkdir "$FX/tmp"; LAUNCHED="$FX/tmp/.bb-client-launched"
 grep -q '^fetch_and_install()' "$FX/run.sh" || { echo "FAIL could not find the install code in startapp.sh"; FAILED=$((FAILED+1)); }
 
 start(){   # [VAR=value ...]: one container start on the folder as it stands; prints what ran
@@ -179,6 +181,14 @@ done
 new_folder
 is "first install, a web page instead of the installer: tried again" "$(start FAIL_FIRST=1 FAIL_WITH=page)" "installer client "
 is "and with nothing pinned no version is blamed" "$(logged 'BACKBLAZE_VERSION') $(logged 'did not return an installer')" "0 1"
+
+# What the web pages tell a closed installer from a download by.
+new_folder; touch "$LAUNCHED"; start FAIL_FIRST=99 FAIL_WITH=offline >/dev/null
+is "no client launched: an old mark that one was is gone" "$([ -e "$LAUNCHED" ] && echo there)" ""
+start >/dev/null
+is "client launched: marked" "$([ -f "$LAUNCHED" ] && echo there)" there
+rm "$LAUNCHED"; echo keep > "$FX/other"; ln -s "$FX/other" "$LAUNCHED"; start >/dev/null
+is "a link in its place is replaced, not written through" "$([ -L "$LAUNCHED" ] && echo link) $(cat "$FX/other")" " keep"
 
 # Left by a start that got as far as the sign-in: the program files, no account.
 new_folder; start >/dev/null

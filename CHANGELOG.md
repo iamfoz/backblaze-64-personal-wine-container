@@ -179,6 +179,12 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   console monitor now give the time a pause really ends, for quiet hours too.
 - You can skip the next quiet hours window, or the rest of the one that is open. **Undo** takes back
   a skip or a pause.
+- Until somebody signs in to Backblaze, the Monitor and Status tabs now say whether the client is
+  still being downloaded, its installer is waiting on the desktop, or the installer was closed.
+  `bb-health` and the console monitor say that the sign-in is still to come. Quiet hours wait for
+  the sign-in.
+- `/api/v1/status` has a new `setup` object that says whether the client is signed in and how far
+  its installation is. `state` has not changed.
 
 ### Fixed
 

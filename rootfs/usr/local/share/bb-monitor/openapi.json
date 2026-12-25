@@ -208,6 +208,29 @@
             ],
             "description": "Transmitting, Scanning, Preparing, Paused, Pausing, Idle and others as the client reports"
           },
+          "setup": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "How far the first sign-in to Backblaze has got. Nothing is backed up until signed_in is true.",
+            "properties": {
+              "signed_in": {
+                "type": "boolean",
+                "description": "True once an account has been signed in"
+              },
+              "stage": {
+                "type": "string",
+                "enum": [
+                  "signed_in",
+                  "installing",
+                  "sign_in",
+                  "closed"
+                ],
+                "description": "installing: the client is being downloaded, or a failed download is waiting to be tried again. sign_in: Backblaze's installer is open on the desktop and asks for the account. closed: it was closed before anybody signed in. signed_in: the setup is done."
+              }
+            }
+          },
           "paused": {
             "type": "boolean",
             "description": "Shorthand for pause.paused"

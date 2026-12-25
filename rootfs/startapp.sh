@@ -6,6 +6,11 @@ local_version_file="${WINEPREFIX}dosdevices/c:/ProgramData/Backblaze/bzdata/bzre
 account_file="${WINEPREFIX}dosdevices/c:/ProgramData/Backblaze/bzdata/bzinfo.xml"
 install_exe_path="${WINEPREFIX}dosdevices/c:/"
 log_file="${STARTUP_LOGFILE:-${WINEPREFIX}dosdevices/c:/backblaze-wine-startapp.log}"
+# There once the client has been launched. Until somebody signs in, that is how the
+# web pages tell a closed installer from one still being downloaded. /tmp outlives
+# a restart of the container, so an old one is removed first.
+client_launched="/tmp/.bb-client-launched"
+rm -f "$client_launched"
 
 export WINEARCH="win64"
 export WINEDLLOVERRIDES="mscoree=" # Disable Mono installation
@@ -458,6 +463,8 @@ start_app() {
     create_skin_aliases
     log_message "STARTAPP: Starting Backblaze version $(cat "$local_version_file")"
     wine "${WINEPREFIX}drive_c/Program Files/Backblaze/bzbui.exe" -noquiet &
+    # set -C makes a new file and never writes through a link.
+    ( set -C; : > "$client_launched" ) 2>/dev/null
     watch_bzserv &
     sleep infinity
 }

@@ -74,7 +74,7 @@ docker exec Backblaze64 bb-health
 
 | State | Meaning |
 |---|---|
-| `OK` | Nothing is wrong. A container that is idle, newly installed or signed out is healthy. |
+| `OK` | Nothing is wrong. A container that is idle, newly installed or signed out is healthy. Until you sign in, it also says where to do that. |
 | `HANG` | A backup is stuck on an upload that will never finish. Either the log has stopped, one 10 MB part has been uploading for 20 minutes, or the client is waiting for an upload process that no longer exists. |
 | `DOWN` | Backblaze's background service, `bzserv`, has stopped, so no backup can start. The container restarts it within five minutes. |
 | `WEDGE` | A lock file left by an earlier backup stops every new one from starting. This follows an out-of-memory kill, or a restart in the middle of a backup. |

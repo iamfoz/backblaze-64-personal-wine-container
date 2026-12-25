@@ -177,6 +177,13 @@ if [ -d /proc/self ]; then
     stop_service
 fi
 
+# 9. Before the first sign-in the OK carries a sentence. It is still an OK.
+sed -n 's/^ *echo "\(OK .*\)"$/\1/p' "$HERE/../rootfs/usr/local/bin/bb-health" > "$FX/health"
+rm -f "$FX/wine.log" "$BB_RECOVERY_LOG"
+run_watchdog 3
+ok 'grep -q "^OK .*sign-in" "$FX/health" && ! grep -q "unhealthy\|unrecognised\|detected" "$FX/out"' "an OK that names the sign-in is healthy"
+ok '[ ! -f "$FX/wine.log" ] && [ ! -f "$BB_RECOVERY_LOG" ]' "and nothing is done about it"
+
 # 6. An interval of 0 is the default, not a loop with no pause in it.
 echo "OK" > "$FX/health"
 run_watchdog 1 0

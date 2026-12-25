@@ -26,8 +26,8 @@ from collections import deque
 sys.path.insert(0, "/usr/local/lib/bb-monitor")
 import bbconfig
 import bbdismiss
-from bbdata import (BUILD_INFO, BUILD_LABEL, INT, eta_date, eta_str, gather,
-                     human, rec_cols, uptime_str, _upload_host, _upload_rtt)
+from bbdata import (BUILD_INFO, BUILD_LABEL, INT, SETUP_LINES, eta_date, eta_str,
+                     gather, human, rec_cols, uptime_str, _upload_host, _upload_rtt)
 
 # ---- what the client says about itself, via bzcli --------------------------
 # bbconfig.read() starts a Wine process when its cache goes stale, which can
@@ -332,6 +332,10 @@ def draw(scr,d,st):
     _slot={n:items for n,items in rows}
     def add(group,key,chunk):
         if key not in hidden: _slot[group].append(chunk)
+    # Always there before the first sign-in, whatever is switched off: it is the
+    # one thing left to do, and the readings beside it are zeros until then.
+    su=d.get("setup") or {}
+    if su.get("stage") in SETUP_LINES: _slot["NOW"].append(txt([(SETUP_LINES[su["stage"]],WARN)]))
     add("NOW","state",txt([("State: ",NORM),(stt,scol)]+([(pl_txt,NORM)] if pl_txt else [])))
     mbit=r*1048576*8/1e6
     add("NOW","rate",txt([("Up: ",NORM),("%.2f MB/s"%r,rcol),((" (~%.1f Mbit/s) " if mbit<9.95 else " (~%.0f Mbit/s) ")%mbit,NORM),

@@ -3,7 +3,9 @@
 #
 # An idle, newly installed or signed-out container reports OK. A backup with
 # nothing to do is not broken, and a health state that flickers red during
-# normal quiet periods would train people to ignore it. Only corroborated
+# normal quiet periods would train people to ignore it. Before the first sign-in
+# the OK is followed by where to sign in. OK is always the first word, which is
+# what bb-watchdog, bb-doctor and the notifications go by. Only corroborated
 # failures are reported:
 #
 #   HANG   A backup pass is waiting on chunk uploads that will never finish.
@@ -58,7 +60,8 @@ BB-HEALTH [--version]
 Displays one of:
 
   OK           Nothing is wrong.  An idle or newly installed container is OK,
-               and so is one where nobody has signed in yet.
+               and so is one where nobody has signed in yet, which it
+               says, with where to sign in.
   HANG         A backup pass is stuck on its chunk uploads.
   DOWN         The Backblaze service, bzserv, is not running.
   WEDGE        A stale four-hour lock is blocking every pass.
@@ -239,5 +242,12 @@ if grep -q '"frozen"[[:space:]]*:[[:space:]]*true' "${BZ}/bzreports/status.json"
     exit 1
 fi
 
-echo "OK"
+# --- OK, and whether anybody has signed in ------------------------------------
+# Said whether the installer is open, closed or still being downloaded. The
+# Monitor and Status tabs say which of the three it is.
+if signed_in; then
+    echo "OK"
+else
+    echo "OK nothing is backed up yet: waiting for the Backblaze sign-in on the Desktop tab"
+fi
 exit 0
