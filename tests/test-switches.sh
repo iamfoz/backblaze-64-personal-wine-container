@@ -150,6 +150,55 @@ grep -q "BACKBLAZE_VERSION=10.0.3.1075 needs it" "$FX/log" && echo "PASS token o
 rm -f "$STORE" "$MAN"
 is "startapp: WineHQ's Wine exports nothing and leaves the pin" "$(runblock BACKBLAZE_VERSION=10.0.1.1069)" "BACKBLAZE_VERSION=10.0.1.1069 "
 
+# ---- the client pin outside start-up: the Unraid template, and bb-version ----------
+# Unraid passes a template variable to the container even when it is empty, which
+# unpins the client, so the template has to carry the stable images' pin itself.
+stable_pin(){ sed -n 's/^ENV BACKBLAZE_VERSION="\(.*\)"$/\1/p' "$ROOT/Dockerfile.$1"; }
+tpl_pin="$(python3 - "$ROOT/templates/backblaze-personal-backup.xml" <<'PY'
+import sys, xml.etree.ElementTree as ET
+print(*["%s|%s" % (c.get("Default"), (c.text or "").strip())
+        for c in ET.parse(sys.argv[1]).iter("Config") if c.get("Target") == "BACKBLAZE_VERSION"])
+PY
+)"
+for v in ubuntu24 ubuntu26; do
+    p="$(stable_pin $v)"
+    is "the $v image pins one client version" "$(printf '%s' "$p" | grep -Ec '^[0-9]+(\.[0-9]+)+$')" 1
+    is "the Unraid template's default and value are the $v image's pin" "$tpl_pin" "$p|$p"
+done
+
+# bb-version against a stand-in for Backblaze's version API.
+mkdir -p "$FX/bin" "$FX/bzreports"
+printf '#!/bin/sh\n[ -n "$SERVED" ] || exit 6\necho "<update win32_version=\\"$SERVED\\" />"\n' > "$FX/bin/curl"
+printf '#!/bin/sh\necho wine-11.19\n' > "$FX/bin/wine"
+chmod 755 "$FX/bin/curl" "$FX/bin/wine"
+sed "s#^VERSION_FILE=.*#VERSION_FILE=\"$FX/bzreports/bzserv_version.txt\"#" "$ROOT/rootfs/usr/local/bin/bb-version" > "$FX/bb-version"
+ver(){   # installed served [VAR=value ...]: the status line
+    echo "$1" > "$FX/bzreports/bzserv_version.txt"; _served="$2"; shift 2
+    ws PATH="$FX/bin:$PATH" BB_WS_LIB="$LIB" SERVED="$_served" FORCE_LATEST_UPDATE=true DISABLE_AUTOUPDATE=false "$@" sh "$FX/bb-version" 2>&1 | sed -n 's/^  Status:  *//p'
+}
+rm -f "$MAN" "$STORE"
+is "bb-version: pinned, with a newer client out, promises no update" "$(ver 10.0.1.1069 10.0.4.1081 BACKBLAZE_VERSION=10.0.1.1069)" \
+   "a newer client is out, but the container stays on 10.0.1.1069 - set by BACKBLAZE_VERSION"
+is "bb-version: pinned to another version, which the next start installs" "$(ver 10.0.4.1081 10.0.4.1081 BACKBLAZE_VERSION=10.0.1.1069)" \
+   "restart the container to install 10.0.1.1069 - set by BACKBLAZE_VERSION"
+is "bb-version: the pin is shown when Backblaze cannot be reached" "$(ver 10.0.1.1069 "" BACKBLAZE_VERSION=10.0.1.1069)" \
+   "the container stays on 10.0.1.1069 - set by BACKBLAZE_VERSION"
+is "bb-version: nothing pinned, a newer client out" "$(ver 10.0.1.1069 10.0.4.1081 BACKBLAZE_VERSION=)" \
+   "update available - restart the container to install it"
+is "bb-version: nothing pinned, updates disabled" "$(ver 10.0.1.1069 10.0.4.1081 BACKBLAZE_VERSION= DISABLE_AUTOUPDATE=true)" \
+   "update available - blocked by DISABLE_AUTOUPDATE=true"
+printf '%s\n' "$ALL_APPLIED" > "$MAN"
+is "bb-version: patched Wine with the token on follows the newest" "$(ver 10.0.1.1069 10.0.4.1081 $BETA BACKBLAZE_VERSION=)" \
+   "update available - restart the container to install it"
+echo '{"WINE_SERVICE_TOKEN": "0"}' > "$STORE"
+is "bb-version: with the token off it knows start-up pins the client" "$(ver 10.0.1.1069 10.0.4.1081 $BETA BACKBLAZE_VERSION=)" \
+   "a newer client is out, but the container stays on 10.0.1.1069 - set by the service token switch, which is off"
+is "bb-version: and that the next start puts the older client back" "$(ver 10.0.4.1081 10.0.4.1081 $BETA BACKBLAZE_VERSION=)" \
+   "restart the container to install 10.0.1.1069 - set by the service token switch, which is off"
+is "bb-version: BACKBLAZE_VERSION still wins over that" "$(ver 10.0.3.1075 10.0.4.1081 $BETA BACKBLAZE_VERSION=10.0.3.1075)" \
+   "a newer client is out, but the container stays on 10.0.3.1075 - set by BACKBLAZE_VERSION"
+rm -f "$STORE" "$MAN"
+
 # The datasets block in startapp.sh: on WineHQ's Wine the setting is dropped
 # and logged, on a Wine with the patch it is exported.
 MBLOCK="$FX/mblock.sh"

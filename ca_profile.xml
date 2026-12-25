@@ -1,6 +1,6 @@
 <CommunityApplications>
   <Profile>
-Backblaze 64 runs the **Backblaze Personal Backup** client (v10, 64-bit) under Wine on Ubuntu 24.04 LTS, with a browser- and VNC-based GUI. It keeps the client updated automatically and is built to run unattended on Unraid.
+Backblaze 64 runs the **Backblaze Personal Backup** client (v10, 64-bit) under Wine on Ubuntu 24.04 LTS, with a browser- and VNC-based GUI. It keeps the client at a version that works under Wine and is built to run unattended on Unraid.
 
 This is a community-maintained fork of JonathanTreffler's `backblaze-personal-wine` container, re-engineered for Backblaze's 64-bit, Windows 10-only client.
 

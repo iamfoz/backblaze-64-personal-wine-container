@@ -10,13 +10,15 @@ Some settings also have a switch on the web interface's Settings tab. That switc
 
 | Variable | Default | What it does |
 |---|---|---|
-| `BACKBLAZE_VERSION` | `10.0.1.1069` on the stable images, empty on `latest-patched` and `beta` | Installs exactly this client version at each start, whether it's newer or older than the one you have. When it's empty, the next two variables decide. |
+| `BACKBLAZE_VERSION` | `10.0.1.1069` on the stable images and in the Unraid template, empty on `latest-patched` and `beta` | Installs exactly this client version at each start, whether it's newer or older than the one you have. When it's empty, the next two variables decide. |
 | `FORCE_LATEST_UPDATE` | `true` | Checks Backblaze for a newer client at each start and installs it. `false` keeps the installed version. |
 | `DISABLE_AUTOUPDATE` | `false` | `true` skips the update check at start-up. |
 | `ENABLE_WATCHDOG` | `false` | `true` lets the container [recover a stuck backup](troubleshooting.md#automatic-recovery) by itself. |
 | `STARTUP_LOGFILE` | `/config/wine/dosdevices/c:/backblaze-wine-startapp.log` | Where the start-up script writes its log. |
 
 The stable images stay on client 10.0.1.1069 because newer clients can't finish a backup under WineHQ's Wine. From 10.0.3.1075 on, the client loses a lock it needs, and only [patched Wine](../README.md#patched-wine) has the fix.
+
+On Unraid, clearing the **Backblaze Version** box puts the template's value back. To leave the client unpinned on `latest-patched` or `beta`, remove the variable.
 
 ## User and files
 

@@ -50,6 +50,20 @@ for m in $MIRRORS; do
     [ -n "$available" ] && { mirror="$m"; break; }
 done
 
+# The version the client is held at, which startapp.sh installs whatever else is
+# set: BACKBLAZE_VERSION, or the last release that works without the service
+# token when that Wine switch is off and nothing is pinned.
+pin="${BACKBLAZE_VERSION:-}"
+pin_why="BACKBLAZE_VERSION"
+ws_lib="${BB_WS_LIB:-/usr/local/lib/bb-wine-switches.sh}"
+if [ -z "$pin" ] && [ -r "$ws_lib" ]; then
+    . "$ws_lib"
+    if bb_ws_token_off; then
+        pin="$BB_WS_SAFE_CLIENT"
+        pin_why="the service token switch, which is off"
+    fi
+fi
+
 echo "Container"
 echo "  Image:     ${DOCKER_IMAGE_VERSION:-unknown}"
 # the build stamp pins the exact image. DOCKER_IMAGE_VERSION alone says "dev" locally
@@ -64,8 +78,18 @@ else
     echo "  Available: could not reach Backblaze's version API"
 fi
 
-# Status only means something when both numbers are known.
-if [ -n "$installed" ] && [ -n "$available" ]; then
+# A pin decides the next start on its own, whatever Backblaze is serving.
+# Without one, status only means something when both numbers are known.
+if [ -n "$installed" ] && [ -n "$pin" ]; then
+    if [ "$installed" != "$pin" ]; then
+        status="restart the container to install ${pin} - set by ${pin_why}"
+    elif [ -n "$available" ] && dpkg --compare-versions "$installed" lt "$available" 2>/dev/null; then
+        status="a newer client is out, but the container stays on ${pin} - set by ${pin_why}"
+    else
+        status="the container stays on ${pin} - set by ${pin_why}"
+    fi
+    echo "  Status:    ${status}"
+elif [ -n "$installed" ] && [ -n "$available" ]; then
     if [ "$installed" = "$available" ]; then
         status="up to date"
     elif dpkg --compare-versions "$installed" lt "$available" 2>/dev/null; then
