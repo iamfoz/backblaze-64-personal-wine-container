@@ -4446,6 +4446,11 @@ class Handler(BaseHTTPRequestHandler):
                 with _events_cv:
                     _events_cv.wait_for(lambda: _events_seq != last_seq, timeout=15)
                     last_seq = _events_seq
+                # The key was checked when the stream opened, and a stream can
+                # outlive it. Revoking a key, its expiry and the API switch all
+                # have to end a stream that is already running.
+                if not bbapi.verify(self._presented, "read")[0]:
+                    return
                 with _lock:
                     api = _latest_api
                 if not api.get("ok"):
@@ -4734,6 +4739,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         bbapi.touch(kid)
         self._kid = kid
+        self._presented = presented
         if handler is None:
             self._json(404, {"schema": bbapi.SCHEMA, "error": "no such endpoint"})
         else:
