@@ -20,6 +20,8 @@ Imported by path rather than installed as a package, since both callers live in
 import calendar, html, ipaddress, itertools, json, os, re, socket, struct, time
 from collections import deque
 
+import bbquiet
+
 # ---- config (identical to bb-monitor) ------------------------------------
 BZ = "/config/wine/dosdevices/c:/ProgramData/Backblaze/bzdata"
 LOGDIR = BZ + "/bzlogs/bztransmit"
@@ -1978,7 +1980,8 @@ def pause_label(p):
 
     {who: "here"|"client"|"unknown", title, detail, code, until, until_str}.
     `until_str` is local wall-clock, because "until 21:40" is what a person can
-    act on and an epoch is not.
+    act on and an epoch is not. For a pause held by quiet hours or by a pause until
+    a chosen time it is when that ends, and `until` is still the client's deadline.
     """
     if not p or not p.get("paused"):
         return None
@@ -1986,9 +1989,12 @@ def pause_label(p):
     who, title, detail = PAUSE_REASONS.get(
         code, ("unknown", "Paused by the client", "Reason %s." % code if code else ""))
     until = p.get("until")
+    until_str = time.strftime("%H:%M", time.localtime(until)) if until else None
+    held = bbquiet.pause_words() if who == "here" else None
+    if held:
+        title, until_str = held
     return {"who": who, "title": title, "detail": detail, "code": code,
-            "until": until,
-            "until_str": time.strftime("%H:%M", time.localtime(until)) if until else None}
+            "until": until, "until_str": until_str}
 
 
 # ---- milestones -----------------------------------------------------------------

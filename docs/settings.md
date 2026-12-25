@@ -119,6 +119,17 @@ These tune the health check and the watchdog. All take whole numbers, and anythi
 | `FD_RESTART_PCT` | `85` | Restart Backblaze's service when Wine's open files reach this percentage of the limit. Anything below 10 counts as 10. |
 | `COOLDOWN_MIN` | `30` | Minutes to wait after a repair before trying another. It's raised if you set it at or below `STALL_MIN`. |
 
+## Quiet hours, and pausing once
+
+**Settings > Quiet hours** pauses the backup on a weekly schedule. The same panel, and the **Pause** panel on the Status tab, can also change things once:
+
+- **Pause until a time**: for 1 or 4 hours, until 07:00, or until a time you choose, up to 24 hours ahead. It works with quiet hours off. If a window is open when it ends, the backup stays paused until the window ends. The exception is a window in which you had already started the backup yourself: the backup starts again when the pause ends or you undo it.
+- **Skip the next window**: the backup runs through that window as if it weren't there. During a window, it skips the rest of it. A different window at the same time still counts. Changing or removing the window ends the skip.
+
+**Undo** takes either one back. Starting the backup yourself ends a pause, and holds off an open window until it ends. If a pause covers part of a window you skipped, the skip ends.
+
+Both survive a restart. They aren't part of the settings export. All times are in the container's time zone, set by `TZ`.
+
 ## Moving settings to another container
 
 **Settings > Backup and restore** exports the container's own settings to one JSON file: API keys, notifications, quiet hours, warning choices, the automatic recovery switch, the `bb-doctor` options, the drives in `MOUNTPOINTS_AS_DIRS`, the Wine switches, exclusion rules and the client's settings. Importing the file applies them all, so it can turn automatic recovery on. `bb-settings import --only` takes a list of the sections to apply. With a passphrase, the keys and notification addresses go into the file encrypted. Without one they're left out.

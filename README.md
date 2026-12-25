@@ -155,7 +155,7 @@ This is Backblaze's own window, with its settings and restore options.
 
 ### Upload monitor
 
-The Monitor tab, pictured at the top of this page, shows the upload speed, the progress of each drive, an estimated finish date, the files uploading now and those just finished. It can also pause the backup. It has thirteen colour themes, chosen with the cog button and saved in each browser.
+The Monitor tab, pictured at the top of this page, shows the upload speed, the progress of each drive, an estimated finish date, the files uploading now and those just finished. It can also pause the backup, and the Status tab can pause it until a chosen time. It has thirteen colour themes, chosen with the cog button and saved in each browser.
 
 ![The Monitor on a phone, and in six of its colour themes](docs/images/themes.png)
 
@@ -199,7 +199,7 @@ These are the main panels on the Settings tab:
 | Automatic recovery | Lets the container [repair a stuck backup](#health-and-auto-recovery) |
 | Wine patches | Turns this project's [Wine patches](#patched-wine) on or off |
 | Datasets as folders | Backs up ZFS datasets inside a drive, on images with patched Wine |
-| Quiet hours | Pauses the backup on a weekly schedule |
+| Quiet hours | Pauses the backup on a weekly schedule, or [once until a chosen time](docs/settings.md#quiet-hours-and-pausing-once) |
 | Backup and restore | Saves these settings to a file, or loads them into another container |
 
 <p><img src="docs/images/quiet-hours.png" width="700" alt="Quiet hours set for weekday evenings and for most of the day at weekends"></p>

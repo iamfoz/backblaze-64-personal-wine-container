@@ -96,14 +96,14 @@
               "integer",
               "null"
             ],
-            "description": "Epoch seconds"
+            "description": "Epoch seconds. The client's own deadline, which a longer pause sets again"
           },
           "until_str": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Local wall-clock HH:MM"
+            "description": "Local wall-clock HH:MM, with the day in front when that is needed. For quiet hours or a pause until a chosen time it is when that ends"
           }
         },
         "description": "The pause as words, so a consumer need not keep the client's code table."
@@ -1905,7 +1905,7 @@
     "/control/{action}": {
       "post": {
         "summary": "Start a backup, or pause one",
-        "description": "backup-now requires control:backup-now and pause requires control:pause. The pause is cooperative. The client documents backup-now as the way to end a pause.",
+        "description": "backup-now requires control:backup-now and pause requires control:pause. The pause is cooperative. The client documents backup-now as the way to end a pause. It also ends a pause set by quiet hours or until a chosen time.",
         "parameters": [
           {
             "name": "action",

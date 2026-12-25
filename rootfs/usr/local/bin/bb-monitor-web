@@ -559,6 +559,104 @@ function clockText(c, passed){
 }
 function browserOffset(c){ return -new Date(c.now * 1000).getTimezoneOffset() * 60; }
 function clockDiffers(c){ return !!c && browserOffset(c) !== c.utc_offset; }
+function drawClock(){
+  if(!CLOCK) return;
+  document.getElementById('quiet-clock').textContent = clockText(CLOCK, seconds() - CLOCK_READ);
+  var note = document.getElementById('quiet-zone');
+  note.hidden = !clockDiffers(CLOCK);
+  if(!note.hidden) note.textContent = 'This browser is at ' + offsetText(browserOffset(CLOCK)) +
+    '. The TZ variable sets the time zone of the container.';
+}
+setInterval(drawClock, 1000);
+"""
+
+# A pause until a chosen time, and skipping a window, on the Settings and Status
+# tabs alike. None of it is inside a part that a poll draws again, so a time half
+# typed stays put. The page it is on provides quietChanged(), which is given the
+# answer to a request. postOnce() is its own because the pages' post() functions
+# do not all give a refusal back in the same way.
+QUIET_ONCE_HTML = """
+  <p class="dim" id="quiet-clock" style="margin:8px 0 0"></p>
+  <p class="dim" id="quiet-zone" style="margin:0" hidden></p>
+  <p id="once-state" aria-live="polite" style="margin:8px 0 0" hidden></p>
+  <div class="once">
+    <button class="ghost" id="once-undo-pause" hidden>Undo pause</button>
+    <button class="ghost" id="once-undo-skip" hidden>Undo skip</button>
+    <button class="ghost" id="once-skip" hidden>Skip the next window</button>
+  </div>
+  <div class="once">
+    <button class="ghost" id="once-1h">Pause for 1 hour</button>
+    <button class="ghost" id="once-4h">Pause for 4 hours</button>
+    <button class="ghost" id="once-morning">Pause until 07:00</button>
+  </div>
+  <div class="once">
+    <label for="once-at">Pause until (container time)</label>
+    <input type="time" id="once-at">
+    <button class="ghost" id="once-set">Pause</button>
+    <span class="dim" id="once-msg" role="status"></span>
+  </div>
+  <div id="once-err" class="err" role="alert" hidden></div>
+"""
+QUIET_ONCE_CSS = """  .once{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0;}
+  .once label{margin:0;font-size:13px;}
+  .once button[hidden]{display:none;}
+"""
+QUIET_ONCE_JS = """function onceText(st){
+  var out = [];
+  if(st.pause_until){
+    out.push('One-off pause until ' + st.pause_until_str + '.');
+    if(st.waiting) out.push('It starts once the client is running and signed in.');
+    else if(st.settling) out.push('It starts within two minutes, once the last request has been carried out.');
+    if(st.pause_into_window) out.push('Quiet hours cover that time, so the backup stays paused' +
+                                      (st.resumes_str ? ' until ' + st.resumes_str : '') + '.');
+  }
+  (st.skips || []).forEach(function(s){
+    out.push('Skipping the window ' + s.text + '.');
+    if(s.beside) out.push('The window ' + s.beside + ' covers some of the same time and is not skipped.');
+  });
+  return out.join(' ');
+}
+var SKIP_TEXT = {next: 'Skip the next window', 'this': 'Skip the rest of this window', other: 'Skip that window too'};
+function renderOnce(st, clock){
+  setClock(clock); drawClock();
+  var line = document.getElementById('once-state'), text = onceText(st), skip = document.getElementById('once-skip');
+  // Written only when it has changed, or a screen reader would read it out at every poll.
+  if(line.textContent !== text) line.textContent = text;
+  line.hidden = !text;
+  document.getElementById('once-undo-pause').hidden = !st.pause_until;
+  document.getElementById('once-undo-skip').hidden = !(st.skips || []).length;
+  skip.hidden = !st.can_skip;
+  if(st.can_skip) skip.textContent = SKIP_TEXT[st.can_skip];
+  document.getElementById('once-morning').textContent = 'Pause until 07:00 ' + (st.morning || '');
+}
+var ONCE_BUSY = false;
+function postOnce(path, body){
+  return fetch(path, {method:'POST', cache:'no-store',
+    headers:{'Content-Type':'application/json','X-Requested-With':'bb64'},
+    body: JSON.stringify(body||{})}).then(function(r){
+      return r.json().then(function(j){ return {ok:r.ok, body:j}; }); });
+}
+function askOnce(what, body){
+  if(ONCE_BUSY) return;
+  var err = document.getElementById('once-err'), msg = document.getElementById('once-msg');
+  function failed(why){ ONCE_BUSY = false; err.textContent = why; err.hidden = false; }
+  ONCE_BUSY = true; err.hidden = true; msg.textContent = '';
+  postOnce('manage/quiet/' + what, body).then(function(res){
+    if(!res.ok){ failed(res.body.error || 'That could not be done.'); return; }
+    ONCE_BUSY = false;
+    msg.textContent = res.body.note || '';
+    quietChanged(res.body);
+  }).catch(function(){ failed('The container did not answer.'); });
+}
+[['once-1h', 'pause', {hours: 1}], ['once-4h', 'pause', {hours: 4}], ['once-morning', 'pause', {at: '07:00'}],
+ ['once-skip', 'skip', {}], ['once-undo-pause', 'undo', {what: 'pause'}], ['once-undo-skip', 'undo', {what: 'skip'}]
+].forEach(function(b){
+  document.getElementById(b[0]).addEventListener('click', function(){ askOnce(b[1], b[2]); });
+});
+document.getElementById('once-set').addEventListener('click', function(){
+  // Read by the server as the container's time, so it is sent as it was typed.
+  askOnce('pause', {at: document.getElementById('once-at').value});
+});
 """
 
 # The key management page, framed by the API tab in the shell. Served from
@@ -986,7 +1084,7 @@ SETTINGS_HTML = """<!doctype html>
        cells read as four unrelated lines. */
     #kinds tr{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;padding:8px 0;}
     #kinds td{padding:0;} #kinds td.label{flex:1 0 100%;} #kinds td:empty{display:none;} }
-</style></head><body>
+""" + QUIET_ONCE_CSS + """</style></head><body>
 
 <h1>Settings</h1>
 
@@ -1138,14 +1236,13 @@ SETTINGS_HTML = """<!doctype html>
   <p class="dim">Pause the backup on a schedule. At the start of a window the container asks the client
   to pause, and at the end it starts the backup again. The client's pause lasts about two hours, so
   inside a window the container renews it. If you start the backup yourself during a window, it stays
-  running until that window ends. Times are in the container's time zone.</p>
+  running until that window ends. You can also pause once until a chosen time, or skip one window.
+  Starting the backup yourself ends a one-off pause. Times are in the container's time zone.</p>
   <div class="row">
     <label class="switch"><input type="checkbox" id="quiet-enabled"> <span>Quiet hours enabled</span></label>
     <span class="dim" id="quiet-state"></span>
   </div>
-  <p class="dim" id="quiet-clock" style="margin:8px 0 0"></p>
-  <p class="dim" id="quiet-zone" style="margin:0" hidden></p>
-  <div id="windows"></div>
+""" + QUIET_ONCE_HTML + """  <div id="windows"></div>
   <button class="ghost" id="win-add">Add window</button>
   <div class="row" style="margin-top:12px"><button id="quiet-save">Save quiet hours</button><span class="dim" id="quiet-msg"></span></div>
   <div id="quiet-err" class="err" hidden></div>
@@ -1479,7 +1576,7 @@ document.getElementById('notify-save').addEventListener('click', function(){
 });
 
 // ---- quiet hours ----
-""" + QUIET_CLOCK_JS + """var DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+""" + QUIET_CLOCK_JS + QUIET_ONCE_JS + """var DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 function winRow(w){
   var days = DAYS.map(function(d, i){ return '<label><input type="checkbox" class="win-day" value="'+i+'"'+((w.days||[]).indexOf(i) >= 0 ? ' checked' : '')+'> '+d+'</label>'; }).join('');
   return '<div class="win"><div class="days">'+days+'</div>' +
@@ -1494,25 +1591,20 @@ function quietStateText(st){
   if(st.in_window){
     var until = st.window_end_str || '';
     if(st.override_until) return 'In a window until ' + until + '. Started by hand, so left running until then.';
-    return 'In a window until ' + until + (st.active ? '. Paused by quiet hours.' : '.');
+    // After a one-off pause, only if the window is what holds the backup then.
+    return 'In a window until ' + until + (st.active && (!st.pause_until || st.pause_into_window) ? '. Paused by quiet hours.' : '.');
   }
   if(st.next_start) return 'Next window: ' + (st.next_start_str || '') + '.';
   return 'No windows yet.';
 }
-function drawClock(){
-  if(!CLOCK) return;
-  document.getElementById('quiet-clock').textContent = clockText(CLOCK, seconds() - CLOCK_READ);
-  var note = document.getElementById('quiet-zone');
-  note.hidden = !clockDiffers(CLOCK);
-  if(!note.hidden) note.textContent = 'This browser is at ' + offsetText(browserOffset(CLOCK)) +
-    '. The TZ variable sets the time zone of the container.';
-}
 // The lines above the windows. They hold nothing anyone types, so every answer
 // may redraw them.
 function renderQuietState(d){
-  setClock(d.clock); drawClock();
+  renderOnce(d.state, d.clock);
   document.getElementById('quiet-state').textContent = quietStateText(d.state);
 }
+// Not renderQuiet(), which would put the stored windows back over an unsaved edit.
+function quietChanged(d){ renderQuietState(d); }
 // Both this card and the recovery switch are read again every 30 seconds. The
 // flag is set by the first unsaved edit, and while it is set the poll updates
 // the state line only, or it would put the stored values back over the edit.
@@ -1935,7 +2027,6 @@ loadMounts();
 loadDoctor();
 loadExclusions();
 setInterval(pollQuiet, 30000);
-setInterval(drawClock, 1000);
 setInterval(loadWatchdog, 30000);
 setInterval(loadNotices, 30000);
 </script>
@@ -2016,12 +2107,20 @@ STATUS_HTML = """<!doctype html>
   @media (max-width:560px){ table,thead,tbody,tr,th,td{display:block;}
     thead{display:none;} tr{border-bottom:1px solid var(--border);padding:6px 0;}
     th,td{border:none;padding:2px 0;white-space:normal;} }
+""" + QUIET_ONCE_CSS + """  input[type=time]{padding:6px 8px;border-radius:4px;border:1px solid var(--border);
+    background:var(--bg);color:var(--text);font:inherit;color-scheme:dark;}
 </style></head><body>
 
 <h1>Status</h1>
 <p class="dim">What needs your attention, from the client's records.</p>
 
 <div id="notices" aria-live="polite"></div>
+
+<h2>Pause</h2>
+<div class="panel" id="once-panel">
+  <p class="dim" style="margin:0">Pause the backup until a chosen time, or skip one window of the quiet hours
+  set on the <a href="/?tab=settings" target="_top">Settings tab</a>. Starting the backup yourself ends the pause.</p>
+""" + QUIET_ONCE_HTML + """</div>
 
 <h2>The backup client</h2>
 <div class="panel" id="client">
@@ -2090,7 +2189,8 @@ function pretty(r){
   var s = String(r==null?'':r).replace(/^BZ_/, '').replace(/^FILE_/, '');
   return s ? s.toLowerCase().replace(/_/g, ' ') : String(r==null?'':r);
 }
-""" + QUIET_CLOCK_JS + """var PERM = 'BZ_FILE_PERMANENT_BAD_PERMISSIONS';
+""" + QUIET_CLOCK_JS + QUIET_ONCE_JS + """function quietChanged(d){ renderOnce(d.state, d.clock); load(); }
+var PERM = 'BZ_FILE_PERMANENT_BAD_PERMISSIONS';
 var DATA = null;   // the last answer from /manage/status
 var REASON = '';   // the reason chip in force, empty meaning all of them
 
@@ -2221,13 +2321,21 @@ function renderNotices(j){
   }
   if(j.paused){
     var pausing = j.state === 'Pausing', pl = j.pause_label || {}, q = j.quiet || {};
-    var title = pausing ? 'Backup pausing.' : (q.active ? 'Paused for quiet hours.' : (pl.title || 'Backup paused') + '.');
+    var due = q.pause_until || (q.enabled && q.in_window);
+    var zone = clockDiffers(q.clock) ? ' container time' : '';
+    var title = pausing ? 'Backup pausing.'
+              : q.active && !due ? 'Backup resuming.'
+              : (q.active ? (q.pause_until ? 'Paused until ' + q.pause_until_str + zone : 'Paused for quiet hours') + '.'
+                          : (pl.title || 'Backup paused') + '.');
     var detail = pausing ? 'The client is finishing the transfers already in flight.'
-               : q.active && !(q.enabled && q.in_window)
-               ? 'Quiet hours are over, and the backup is being started again.'
+               : q.active && !due
+               ? 'The pause is over, and the backup is being started again.'
+               : q.active && q.pause_until
+               ? (q.pause_into_window ? 'Quiet hours cover that time, so the backup stays paused' +
+                                        (q.resumes_str ? ' until ' + esc(q.resumes_str) + zone : '') + '.'
+                                      : 'The backup starts again then.')
                : q.active ? 'The backup starts again when the window ends' +
-                            (q.window_end_str ? ', at ' + esc(q.window_end_str) +
-                             (clockDiffers(q.clock) ? ' container time' : '') : '') + '.'
+                            (q.window_end_str ? ', at ' + esc(q.window_end_str) + zone : '') + '.'
                // Escaped like everything else here. For a code the monitor
                // knows, this is one of the monitor's constants. For one it
                // does not, it is the reason string from the client's
@@ -2366,7 +2474,8 @@ function load(){
   // a freeze should not wait for a page reload to appear.
   return fetch('manage/status', {cache:'no-store'})
     .then(function(r){ return r.json(); })
-    .then(function(j){ DATA = j; err.hidden = true; renderNotices(j); renderClient(j.client);
+    .then(function(j){ DATA = j; err.hidden = true; renderNotices(j);
+                       if(j.quiet) renderOnce(j.quiet, j.quiet.clock); renderClient(j.client);
                        renderTimeline(j.timeline); render(); })
     .catch(function(){ err.textContent = 'Could not read the status.';
                        err.hidden = false; });
@@ -3077,8 +3186,25 @@ def _refresh_client():
 
 def _quiet_body(conf):
     """What the quiet-hours panel is drawn from."""
-    return {"schema": bbapi.SCHEMA, "config": conf, "state": _quiet.state(conf),
+    return {"schema": bbapi.SCHEMA, "config": conf, "state": _quiet_state(conf),
             "clock": bbquiet.clock()}
+
+
+def _quiet_state(conf=None):
+    """The scheduler's state, and whether it is still waiting for the client.
+    startapp.sh launches the client after its installer, where the sign-in is,
+    so one that is up has been signed in."""
+    with _lock:
+        ok = _latest.get("ok", False)
+    return dict(_quiet.state(conf), waiting=not (ok and bbconfig.ready()))
+
+
+def _control(name):
+    """Run one of bbctl's actions for a person. A resume goes through the
+    quiet-hours scheduler, or it would pause the backup again."""
+    if name == "backup-now":
+        return _quiet.resume(lambda: bbctl.run(name))
+    return bbctl.run(name)
 
 
 def _after_snapshot(api):
@@ -4849,7 +4975,7 @@ class Handler(BaseHTTPRequestHandler):
         if not bbctl.available():
             self._json(503, {"schema": bbapi.SCHEMA, "error": "bzcli is not present"})
             return
-        ok, msg = bbctl.run(name)
+        ok, msg = _control(name)
         # Anything that changes the system is recorded with the key that asked for
         # it. The public id only, never the secret. Reads are not logged, because
         # they are constant and would bury this.
@@ -5057,7 +5183,7 @@ class Handler(BaseHTTPRequestHandler):
                              "pause_label": snap.get("pause_label"),
                              "inherit": snap.get("inherit"),
                              "milestones": snap.get("milestones"),
-                             "quiet": dict(_quiet.state(), clock=bbquiet.clock()),
+                             "quiet": dict(_quiet_state(), clock=bbquiet.clock()),
                              "timeline": timeline()})
             return True
         return False
@@ -5176,7 +5302,7 @@ class Handler(BaseHTTPRequestHandler):
             if not bbctl.available():
                 self._json(503, {"error": "bzcli is not present"})
                 return
-            ok, msg = bbctl.run(name)
+            ok, msg = _control(name)
             sys.stderr.write("bb-monitor-web: web session ran %s: %s\n"
                              % (name, "ok" if ok else "failed, " + msg))
             self._json(200 if ok else 502, {"action": name, "ok": ok, "detail": msg})
@@ -5248,6 +5374,25 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(exc)})
                 return
             self._json(200, _quiet_body(conf))
+            return
+        if path in ("/manage/quiet/skip", "/manage/quiet/pause", "/manage/quiet/undo"):
+            # Asked for once, so none of it is written to the schedule. The poll
+            # loop acts on it within a couple of seconds.
+            what, note = path.rsplit("/", 1)[1], None
+            try:
+                if what == "skip":
+                    _quiet.skip()
+                elif what == "undo":
+                    _quiet.undo(body.get("what"))
+                else:
+                    now = time.time()
+                    if _quiet.pause_until(bbquiet.asked_until(body, now), now=now):
+                        note = "The skipped window is no longer skipped, because this pause covers some of it."
+            except ValueError as exc:
+                self._json(400, {"error": str(exc)})
+                return
+            sys.stderr.write("bb-monitor-web: web session: quiet hours %s\n" % what)
+            self._json(200, dict(_quiet_body(bbquiet.load()), note=note))
             return
         if path == "/manage/doctor":
             try:

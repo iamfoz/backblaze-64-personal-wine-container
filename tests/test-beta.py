@@ -1214,6 +1214,7 @@ ok(sch.observe(None, CONF, IN) is None, "nor is no payload at all")
 bbquiet.STATE = os.path.join(FIX, "bb-api", "quiet-state.json")
 SHORT = {"enabled": True, "windows": [dict(DAILY, end="23:00")]}
 OFF = dict(SHORT, enabled=False)
+EVENING = _local(2026, 6, 10, 21, 0)
 END = _local(2026, 6, 10, 23, 0)
 UNTIL = int(IN + 7200)
 
@@ -1349,7 +1350,35 @@ sch = bbquiet.Scheduler(lambda name: (True, "ok"), log=_lines.append, store=bbap
 sch._run = lambda *a: None
 ok(sch.observe(API_RUNNING, SHORT, IN) == "paused-now" and sch.observe(_paused(), SHORT, IN + 60) == "paused",
    "a file that cannot be written does not stop the pause")
+sch.save_at -= bbquiet.SAVE_AGAIN
+sch.observe(_paused(), SHORT, IN + 120)
 ok(len(_lines) == 1 and "cannot be saved" in _lines[0], "and is reported once: %s" % _lines)
+# One that fails is tried again, but not at every poll.
+sch, sent = _start(afresh=True)
+_tries = []
+
+
+def _full(path, rec):
+    _tries.append(rec)
+    raise OSError("no space")
+
+
+bbquiet._write = _full
+try:
+    sch.skip(SHORT, EVENING)
+    for _t in range(0, 40, 2):
+        sch.observe(API_RUNNING, SHORT, EVENING + _t)
+    ok(len(_tries) == 1, "a state file that cannot be written is not tried at every poll: %d" % len(_tries))
+    sch.undo(); sch.skip(SHORT, EVENING)
+    sch.pause_until(EVENING + 60, SHORT, EVENING)
+    ok(len(_tries) == 2 and "one_off" in _tries[1], "a change is tried at once")
+    sch.undo("pause"); sch.skip(SHORT, EVENING)
+finally:
+    bbquiet._write = _write
+ok(not os.path.exists(bbquiet.STATE), "nothing has been saved so far")
+sch.save_at -= bbquiet.SAVE_AGAIN
+sch.observe(API_RUNNING, SHORT, EVENING + 100)
+ok(_start()[0].skips == sch.skips != [], "a skip that could not be saved is saved later, so that a restart keeps it")
 os.unlink(bbquiet.STATE)
 
 # ---- unsaved edits on the Settings page -----------------------------------------------
@@ -3380,6 +3409,548 @@ if shutil.which("node"):
        "the clock is drawn from the server's reading and offset: %r" % _clocks)
     ok(_far == [True, False, "In a window until 07:00.", "Next window: Mon 22:00."],
        "a browser in another zone is told so, and still shows the container's times: %r" % _far)
+
+# ---- a pause until a chosen time, and skipping one window -------------------------------
+# A stand-in for the client and its clock: a pause holds for two hours and then ends
+# by itself, as the client's does. Threads run where they are started, so an
+# action has landed by the next poll.
+H = 3600
+EVE = _local(2026, 6, 10, 21, 0)         # the Wednesday, an hour before the 22:00-07:00 window
+
+
+class _Client:
+    def __init__(self, now, conf, afresh=True):
+        self.now, self.conf, self.until, self.sent, self.who = now, conf, None, [], "here"
+        if afresh and os.path.exists(bbquiet.STATE):
+            os.unlink(bbquiet.STATE)
+        self.restart()
+
+    def restart(self):
+        self.sch = bbquiet.Scheduler(self.bzcli, log=lambda m: None, store=bbquiet.STATE)
+
+    def bzcli(self, name):
+        self.sent.append(name)
+        self.until, self.who = (self.now + 7200 if name == "pause" else None), "here"
+        return True, "ok"
+
+    def paused(self):
+        return bool(self.until) and self.now < self.until
+
+    def poll(self):
+        p = self.paused()
+        self.sch.observe({"ok": True, "paused": p, "pause": {"until": int(self.until) if p else None},
+                          "pause_label": {"who": self.who} if p else None}, self.conf, self.now)
+
+    def run(self, to):
+        """Poll every 20 seconds until `to`. Returns when the backup stopped and started."""
+        turns, was = [], self.paused()
+        while self.now < to:
+            self.poll()
+            if self.paused() != was:
+                was = not was
+                turns.append(("stop" if was else "go", self.now))
+            self.now += 20
+        # A gap of a minute or two is the client's own deadline passing.
+        out = []
+        for t in turns:
+            if out and out[-1][0] == "go" and t[0] == "stop" and t[1] - out[-1][1] <= 120:
+                out.pop()
+            else:
+                out.append(t)
+        return [(what, _wall(at)[5:]) for what, at in out]
+
+    def pause(self, until):
+        return self.sch.pause_until(until, self.conf, self.now)
+
+    def skip(self):
+        self.sch.skip(self.conf, self.now)
+
+    def state(self):
+        return self.sch.state(self.conf, self.now)
+
+
+NONE = {"enabled": False, "windows": []}
+IDLE = {"enabled": False, "windows": [DAILY]}
+_thread, threading.Thread = threading.Thread, _Now
+try:
+    # A one-off pause.
+    for _conf, _what in ((NONE, "with no windows"), (IDLE, "with quiet hours disabled")):
+        c = _Client(EVE - 9 * H, _conf)
+        c.pause(EVE - 3 * H)
+        _got = c.run(EVE)
+        ok(_got == [("stop", "06-10 12:00"), ("go", "06-10 18:00")] and c.sent == ["pause"] * 3 + ["backup-now"],
+           "a six-hour pause lasts, and ends once, %s: %r %r" % (_what, _got, c.sent))
+        ok(c.state()["pause_until"] is None, "and leaves nothing behind")
+    c = _Client(EVE - 2 * H, CONF)
+    c.pause(EVE + 2 * H)
+    _st = c.state()
+    ok(_st["pause_into_window"] and _st["resumes_str"] == "Thu 07:00" and not _st["in_window"],
+       "a pause that ends inside a window says when the backup really starts: %r" % _st["resumes_str"])
+    ok(c.run(EVE + 12 * H) == [("stop", "06-10 19:00"), ("go", "06-11 07:00")], "and there is no gap where the two meet")
+    ok(c.sent.count("backup-now") == 1, "nor a resume sent between them")
+    c = _Client(EVE - 2 * H, CONF)
+    c.pause(EVE)
+    ok(c.run(EVE + 2 * H) == [("stop", "06-10 19:00"), ("go", "06-10 21:00"), ("stop", "06-10 22:00")],
+       "one that ends before a window leaves the window alone")
+    c = _Client(EVE - 9 * H, NONE)
+    c.pause(EVE - 5 * H); c.run(EVE - 6 * H); c.restart()
+    ok(c.run(EVE) == [("go", "06-10 16:00")], "a restart in the middle of a pause keeps to its end")
+    c.now = EVE - 9 * H; c.until = None
+    c.pause(EVE - 5 * H); c.restart(); c.now += 600
+    ok(c.run(EVE) == [("stop", "06-10 12:10"), ("go", "06-10 16:00")], "one asked for just before a restart still happens")
+    c = _Client(EVE - 9 * H, NONE)
+    c.pause(EVE - 5 * H); c.run(EVE - 8 * H); c.now = EVE; c.until = EVE + H; c.sch.paused_until = c.until
+    c.sch._keep(); c.restart(); c.poll()
+    ok(c.sent[-1] == "backup-now", "one that ended while the container was down is ended on the way up")
+
+    # A resume by hand.
+    c = _Client(EVE - 9 * H, NONE)
+    c.pause(EVE); c.run(EVE - 8 * H); c.until = None; _n = len(c.sent)
+    c.run(EVE)
+    ok(c.sent[_n:] == [] and c.state()["pause_until"] is None, "a resume by hand in the client ends a one-off pause")
+    for _conf, _when, _what in ((NONE, EVE - 8 * H, "a one-off pause"), (CONF, EVE + 2 * H, "a one-off pause inside a window")):
+        for _after in (20, 200):                    # just after a restart, and just after the pause itself
+            c = _Client(_when, _conf)
+            c.pause(_when + 4 * H); c.run(_when + _after)
+            if _after == 200:
+                c.restart(); c.poll()
+
+            def _slow(c=c):
+                """bzcli at work: the pause goes, and the poll loop sees that first."""
+                c.until = None
+                for _ in range(3):
+                    c.poll(); c.now += 20
+                return True, "ok"
+            _n = len(c.sent); c.sch.resume(_slow, c.conf, c.now)
+            c.run(_when + 5 * H)
+            ok("pause" not in c.sent[_n:] and c.state()["pause_until"] is None and not c.paused(),
+               "the Resume button ends %s %d seconds in: %r" % (_what, _after, c.sent[_n:]))
+    ok(c.state()["override_until"] == int(_local(2026, 6, 11, 7, 0)), "and the window too, until it ends")
+    ok(c.run(_local(2026, 6, 11, 23, 0)) == [("stop", "06-11 22:00")], "the next window pauses again")
+    c = _Client(EVE, NONE)
+    c.pause(EVE + 4 * H); c.run(EVE + 600)
+    ok(c.sch.resume(lambda: (False, "no"), c.conf, c.now) == (False, "no") and c.state()["pause_until"],
+       "a Resume that failed leaves the pause as it was")
+    # The client's file can show the old pause for a poll after bzcli is done.
+    for _conf, _want in ((NONE, [("stop", "06-11 00:12")]), (CONF, [("stop", "06-11 00:12"), ("go", "06-11 00:40")])):
+        c = _Client(EVE + 2 * H, _conf)
+        c.pause(EVE + 4 * H); c.run(EVE + 3 * H + 600)
+        c.sch.resume(lambda: (c.pause(EVE + 6 * H), (True, "ok"))[1], c.conf, c.now)
+        c.poll(); c.until = None; c.now += 2; _n = len(c.sent); _from = c.now
+        c.run(_from + 600)
+        ok(c.sent[_n:] == ["pause"] and c.paused() and c.state()["pause_until"] == EVE + 6 * H,
+           "a pause asked for while bzcli resumes is the newer request, and is sent: %r" % c.sent[_n:])
+        c.sch.undo("pause")
+        ok(c.run(EVE + 6 * H) == [("go", _wall(_from + 600)[5:])], "and undoing it leaves the backup running")
+    c = _Client(EVE + 2 * H, CONF)
+    c.run(EVE + 3 * H)
+    c.sch.resume(lambda: (setattr(c, "until", None), c.pause(EVE + 6 * H), c.sch.undo("pause"), (True, "ok"))[3], c.conf, c.now)
+    ok(c.run(EVE + 5 * H) == [], "one that is undone before bzcli is done leaves the resume to count")
+    c = _Client(EVE, NONE)
+    c.pause(EVE + 4 * H); c.run(EVE + 600); c.until = None
+    c.pause(EVE + 5 * H); _n = len(c.sent); c.run(EVE + H)
+    ok(c.sent[_n:] == ["pause"] and c.paused() and c.state()["pause_until"] == EVE + 5 * H,
+       "a pause asked for before a poll has seen the last one ended by hand is sent: %r" % c.sent[_n:])
+    # What the pages and the terminal say about it: the end that was asked for, and
+    # not the two hours in the client's own record.
+    _rec = lambda c: {"paused": True, "reason": "action_pause_backup", "until": int(c.until)}
+    _real_now, bbquiet.time.time = bbquiet.time.time, lambda: c.now
+    try:
+        for _conf, _at, _until, _want in (
+                (NONE, EVE - 9 * H, EVE - 5 * H, ("One-off pause", "Wed 16:00")),
+                (CONF, EVE - H, EVE + 2 * H, ("One-off pause", "Thu 07:00")),
+                (CONF, EVE + 2 * H, None, ("Paused for quiet hours", "07:00"))):
+            bbquiet.save(_conf)
+            c = _Client(_at, _conf)
+            if _until:
+                c.pause(_until)
+            c.poll(); c.now += 60; c.poll()
+            _got = bbdata.pause_label(_rec(c))
+            ok((_got["title"], _got["until_str"], _got["until"]) == _want + (int(c.until),), "a pause is named with its own end: %r" % _got)
+        c = _Client(EVE, NONE)
+        bbquiet.save(NONE); c.until = c.now + 900
+        ok(bbdata.pause_label(_rec(c))["title"] == "Paused from here", "a pause that is not ours keeps the client's words")
+        c.pause(EVE + H); c.poll(); c.now += 200; c.poll(); c.sch.undo("pause"); c.poll(); c.now += 5; c.poll(); c.pause(EVE + 3 * H)
+        ok(c.state()["settling"] and not c.paused(), "a pause asked for just after a resume says that it is about to start")
+        c.run(c.now + 120)
+        ok(c.paused() and not c.state()["settling"], "and then it does")
+    finally:
+        bbquiet.time.time = _real_now
+        if os.path.exists(bbquiet.CONF):
+            os.unlink(bbquiet.CONF)
+    # Several requests before one poll. None of them may leave a resume behind that
+    # would later end a pause set by hand.
+    def _resumed(c):
+        c.until = None
+        return True, "ok"
+
+    def _changed_mind(c):
+        c.pause(EVE + 6 * H); c.sch.undo("pause")
+        return _resumed(c)
+    for _what, _go in (
+            ("a new pause and then Resume", lambda c: (c.pause(EVE + 6 * H), c.sch.resume(lambda: _resumed(c), c.conf, c.now))),
+            ("a pause undone while bzcli resumes", lambda c: c.sch.resume(lambda: _changed_mind(c), c.conf, c.now))):
+        for _conf in (NONE, CONF):
+            c = _Client(EVE + 2 * H, _conf)
+            c.pause(EVE + 5 * H); c.run(EVE + 2 * H + 600); _n = len(c.sent)
+            _go(c); c.run(EVE + 2 * H + 630); c.until, c.who = c.now + 7200, "here"
+            c.run(EVE + 2 * H + 1200)
+            ok(c.sent[_n:] == [] and c.paused(), "%s leaves a pause set by hand after it alone: %r" % (_what, c.sent[_n:]))
+    c = _Client(EVE + 2 * H, CONF)
+    c.run(EVE + 3 * H); c.until = None; c.pause(EVE + 5 * H); c.sch.undo("pause"); _n = len(c.sent)
+    ok(c.run(EVE + 4 * H) == [] and c.sent[_n:] == [] and not c.paused(),
+       "a pause and its undo before a poll do not lose a resume made in the client: %r" % c.sent[_n:])
+    c = _Client(EVE, NONE)
+    c.pause(EVE + 4 * H); c.run(EVE + 600); c.pause(EVE + 6 * H); _n = len(c.sent)
+    ok(c.sch.paused_until is None and (c.poll(), c.sch.paused_until)[1] == c.until, "a pause still in force is on record again")
+    c.run(EVE + 2 * H)
+    ok(c.sent[_n:] == [], "and is not sent twice")
+    c = _Client(EVE + 2 * H, CONF)
+    c.run(EVE + 3 * H); c.until = None; c.run(EVE + 3 * H + 200)
+    ok(c.state()["override_until"], "a backup started by hand inside a window runs")
+    c.pause(EVE + 5 * H)
+    _st = c.state()
+    ok(not _st["pause_into_window"] and _st["resumes_str"] is None and _st["override_until"] is None,
+       "and paused once after that, it is due to start when that pause ends")
+    ok(c.run(EVE + 26 * H) == [("stop", "06-11 00:03"), ("go", "06-11 02:00"), ("stop", "06-11 22:00")],
+       "which it does, and stays running until the next window")
+    for _until, _undo, _want, _what in (
+            (EVE + 5 * H, True, [("go", "06-11 01:00")], "undoing that pause starts the backup again"),
+            (EVE + 5 * H, False, [("go", "06-11 02:00")], "so does its end, over a restart"),
+            (EVE + 11 * H, False, [("go", "06-11 08:00")], "one that outlasts the window ends at its own time")):
+        c = _Client(EVE + 2 * H, CONF)
+        c.run(EVE + 3 * H); c.until = None; c.run(EVE + 3 * H + 200)
+        c.pause(_until); c.run(EVE + 4 * H); c.restart(); c.poll()
+        if _undo:
+            c.sch.undo("pause")
+        _n = len(c.sent)
+        ok(c.run(EVE + 24 * H) == _want and c.sent[_n:].count("backup-now") == 1, "%s: %r" % (_what, c.sent[_n:]))
+    c = _Client(EVE + 2 * H, CONF)
+    c.run(EVE + 3 * H); c.until = None; c.run(EVE + 3 * H + 200); c.pause(EVE + 5 * H); c.run(EVE + 4 * H)
+    c.conf = NONE; c.poll(); c.conf = CONF
+    ok(c.run(EVE + 12 * H) == [("go", "06-11 07:00")], "a window taken away meanwhile is not held off when it is put back")
+    c = _Client(EVE, NONE)
+    c.until = EVE + 7000; c.pause(EVE + H)
+    ok(c.run(EVE + 3 * H) == [("go", "06-10 22:00")], "a pause already set by hand ends at the time chosen for it")
+    c = _Client(EVE, NONE)
+    c.until, c.who = EVE + 7000, "client"; c.pause(EVE + H); c.run(EVE + H + 600)
+    ok(c.sent == [], "and one the client chose is left to the client")
+    # bzcli can take the better part of a minute, so its answer lands later.
+    c = _Client(EVE, NONE)
+    c.pause(EVE + 4 * H); c.poll(); c.until = None; c.now += 2
+    c.sch.resume(lambda: (True, "ok"), c.conf, c.now); c.now += 20
+    c.until = c.now + 7200; c.run(EVE + H)
+    ok(not c.paused(), "a pause that lands after the Resume button is ended as well")
+    c = _Client(EVE, NONE)
+    c.pause(EVE + 4 * H); c.run(EVE + 600)
+    c.sch.runner = lambda name: (c.sent.append(name), (True, "ok"))[1]
+    c.sch.undo(); c.poll(); c.now += 2; c.pause(EVE + 5 * H); c.run(c.now + 40)
+    c.sch.runner = c.bzcli; c.until = None; c.run(EVE + H)
+    ok(c.sent[-1] == "pause" and c.paused() and c.state()["pause_until"],
+       "a pause asked for while the last resume is on its way is not taken for ended by hand: %r" % c.sent)
+    c = _Client(EVE, NONE)
+    c.until, c.who = EVE + 7000, "unknown"; c.pause(EVE + H); c.run(EVE + H + 600)
+    ok(c.sent == [], "as is one for a reason that is not known")
+
+    # Undo, and a second request.
+    c = _Client(EVE - 9 * H, NONE)
+    c.pause(EVE); c.run(EVE - 8 * H); c.pause(EVE - 7 * H); c.run(EVE - 7 * H - 60)
+    ok(c.run(EVE) == [("go", "06-10 14:00")], "a new pause replaces the old one, sooner end and all")
+    c = _Client(EVE - 9 * H, NONE)
+    c.pause(EVE); c.run(EVE - 8 * H); c.sch.undo()
+    ok(c.run(EVE)[0] == ("go", "06-10 13:00") and c.sent[-1] == "backup-now", "undoing a pause starts the backup")
+
+    # Skipping a window.
+    c = _Client(EVE, CONF)
+    ok(c.state()["can_skip"] == "next", "outside a window the page offers the next one")
+    c.skip(); c.skip()
+    _st = c.state()
+    ok([s["text"] for s in _st["skips"]] == ["Wed 22:00 to 07:00"] and _st["next_start_str"] == "Thu 22:00" and _st["can_skip"] is None,
+       "a second click does not skip a second night: %r" % _st["skips"])
+    c.run(EVE + 2 * H); c.restart()
+    ok(c.run(EVE + 26 * H) == [("stop", "06-11 22:00")], "the skipped window passes, over a restart, and the next one pauses")
+    ok(c.state()["skips"] == [] and "skips" not in json.load(open(bbquiet.STATE)), "and the skip has gone with it")
+    c = _Client(EVE + 2 * H, CONF)
+    c.run(EVE + 3 * H)
+    ok(c.state()["can_skip"] == "this", "inside a window the page offers the rest of it")
+    c.skip(); _sent = len(c.sent)
+    ok(c.run(EVE + 3 * H + 60) == [("go", "06-11 00:00")] and not c.state()["in_window"], "skipping it starts the backup")
+    c.restart()
+    ok(c.run(EVE + 26 * H) == [("stop", "06-11 22:00")] and c.sent[_sent:].count("backup-now") == 1, "until the next night, over a restart")
+    c = _Client(EVE + 2 * H, CONF)
+    c.run(EVE + 3 * H); c.skip(); c.run(EVE + 4 * H); c.sch.undo("skip")
+    ok(c.run(EVE + 5 * H) == [("stop", "06-11 01:00")], "undoing a skip inside the window pauses again")
+    c = _Client(EVE + 2 * H, CONF)
+    c.run(EVE + 3 * H); c.skip(); c.bzcli = lambda name: (c.sent.append(name), (False, "no"))[1]; c.sch.runner = c.bzcli
+    _n = len(c.sent); c.run(EVE + 3 * H + 700)
+    ok(c.sent[_n:] == ["backup-now"] * 3, "a resume for a skip is asked for again while the pause is in force: %r" % c.sent[_n:])
+
+    # Windows that overlap or meet.
+    _two = {"enabled": True, "windows": [DAILY, dict(DAILY, start="23:00", end="01:00")]}
+    c = _Client(EVE, _two)
+    c.skip(); _st = c.state()
+    ok(_st["skips"][0]["beside"] == "Wed 23:00 to 01:00" and _st["next_start_str"] == "Wed 23:00" and _st["can_skip"] == "other",
+       "a window that covers some of the same time is named: %r" % _st["skips"])
+    ok(c.run(EVE + 11 * H) == [("stop", "06-10 23:00"), ("go", "06-11 01:00")], "and is not skipped with it")
+    c = _Client(EVE, _two)
+    c.skip(); c.skip()
+    ok(c.run(EVE + 11 * H) == [] and [s["beside"] for s in c.state()["skips"]] == [], "asked for, it is skipped too")
+    _two["windows"][1] = dict(DAILY, end="23:00")
+    c = _Client(EVE, _two)
+    c.skip()
+    ok(c.run(EVE + 11 * H) == [("stop", "06-10 22:00"), ("go", "06-10 23:00")], "two with the same start are told apart by the end")
+    _two["windows"] = [dict(DAILY, end="23:00"), dict(DAILY, start="23:00", end="01:00")]
+    c = _Client(EVE, _two)
+    c.skip()
+    ok(c.run(EVE + 11 * H) == [("stop", "06-10 23:00"), ("go", "06-11 01:00")], "of two that meet, only the first is skipped")
+
+    _two["windows"] = [DAILY, dict(DAILY, start="23:00", end="01:00"), dict(DAILY, start="05:00", end="08:00")]
+    c = _Client(EVE, _two)
+    for _want in ("next", "other", "other", None, None):
+        ok(c.state()["can_skip"] == _want, "of three that overlap the page offers each in turn: %r" % c.state()["can_skip"])
+        c.skip()
+    ok(c.run(EVE + 26 * H) == [("stop", "06-11 22:00")], "and with all of them skipped the backup runs until the next night")
+
+    # A skip never outlives its window.
+    for _new, _what in ((NONE, "removed"), ({"enabled": True, "windows": [dict(DAILY, start="21:30")]}, "changed"),
+                        ({"enabled": True, "windows": [dict(DAILY, end="06:00")]}, "cut short")):
+        c = _Client(EVE, CONF)
+        c.skip(); c.conf = _new; c.poll()
+        ok(c.sch.skips == [] and c.state()["skips"] == [], "a window that is %s takes its skip with it" % _what)
+    c = _Client(EVE + 24 * H, {"enabled": True, "windows": [dict(DAILY, days=[2])]})
+    c.skip()
+    ok(c.state()["next_start_str"] == "Wed 24 Jun 22:00", "a weekly window still has a next time: %r" % c.state()["next_start_str"])
+    for _conf in (NONE, IDLE):
+        try:
+            _Client(EVE, _conf).skip(); _why = None
+        except ValueError as exc:
+            _why = str(exc)
+        ok(_why == "There is no quiet hours window to skip.", "with nothing to skip that is the answer: %r" % _why)
+
+    # The two together.
+    c = _Client(EVE, CONF)
+    c.skip()
+    ok(c.pause(EVE + H) is False and c.state()["skips"], "a pause that ends before the skipped window leaves the skip")
+    ok(c.run(EVE + 12 * H) == [("stop", "06-10 21:00"), ("go", "06-10 22:00")], "and both are kept to")
+    c = _Client(EVE, CONF)
+    c.skip()
+    ok(c.pause(EVE + 2 * H) is True and not c.state()["skips"], "one that reaches into it ends the skip, and says so")
+
+    # The state file of an earlier version, and one that has been damaged.
+    for _held, _want in (({"active": False, "paused_until": None, "override_until": IN + H}, (None, [])),
+                         ({"one_off": True, "skips": [[1], ["a", 2], 5, [3, 4]]}, (None, [[3, 4]])),
+                         ({"one_off": "soon", "skips": "x"}, (None, [])), ({"one_off": 1e300}, (1e300, []))):
+        with open(bbquiet.STATE, "w", encoding="utf-8") as fh:
+            json.dump(_held, fh)
+        c = _Client(EVE, NONE, afresh=False)
+        ok((c.sch.one_off, c.sch.skips) == _want and (c.poll(), c.sent)[1] == [], "a state file of %r loads" % (_held,))
+
+    # Across the end of summer time, in the container's zone.
+    def _autumn():
+        at = _local(2026, 10, 24, 20, 0)
+        c = _Client(at, NONE)
+        c.pause(bbquiet.asked_until({"at": "07:00"}, at))
+        c.run(_local(2026, 10, 25, 9, 0))
+        return c.sent[-1], _wall(c.sch.last["at"]), c.sch.last["at"] - at
+    _got = _in_zone("Europe/London", _autumn)
+    ok(_got == ("backup-now", "2026-10-25 07:00", 12 * H), "a pause to 07:00 ends at 07:00 after the clocks change: %r" % (_got,))
+finally:
+    threading.Thread = _thread
+
+
+# A time of day on the container's clock.
+def _next(day, hour, minute, at, dst=-1):
+    now = time.mktime((2026,) + day + (hour, minute, 0, 0, 0, dst))
+    t = bbquiet.next_at(at, now)
+    return _wall(t)[5:], (t - now) / 60
+
+
+for _args, _want, _what in (
+        (((6, 10), 21, 0, "07:00"), ("06-11 07:00", 600), "the next morning"),
+        (((6, 10), 3, 0, "07:00"), ("06-10 07:00", 240), "the same morning before seven"),
+        (((6, 10), 7, 0, "07:00"), ("06-11 07:00", 1440), "at seven, a day on"),
+        (((10, 25), 1, 45, "01:30", 1), ("10-25 01:30", 45), "the second time an hour is shown"),
+        (((10, 25), 0, 45, "01:30"), ("10-25 01:30", 45), "the first time"),
+        (((3, 29), 0, 45, "01:30"), ("03-29 02:30", 45), "a time that is never shown")):
+    _got = _in_zone("Europe/London", lambda: _next(*_args))
+    ok(_got == _want, "%s: %r" % (_what, _got))
+for _bad in ({"until": EVE - 1}, {"until": EVE}, {"until": True}, {"until": float("nan")}, {"until": float("inf")},
+             {"until": -float("inf")}, {"until": "1"}, {"until": None}, {}, {"until": EVE + bbquiet.AHEAD + 1}, {"until": 10 ** 400},
+             {"at": "25:00"}, {"at": ""}, {"at": 7}, {"at": "7:00"}, {"at": "07:00\n"}, {"hours": True}, {"hours": 0}, {"hours": 10 ** 400}):
+    try:
+        _why = "accepted: %r" % bbquiet.asked_until(_bad, EVE)
+    except ValueError as exc:
+        _why = None if str(exc).endswith(".") else str(exc)
+    ok(_why is None, "a pause until %.40r is refused in words: %s" % (_bad, _why or "yes"))
+ok(bbquiet.asked_until({"until": EVE + bbquiet.AHEAD}, EVE) == EVE + bbquiet.AHEAD and
+   bbquiet.asked_until({"hours": 4}, EVE) == EVE + 4 * H, "a week ahead is allowed, and hours are counted from now")
+
+# The locks. Requests come in on other threads while the poll loop decides.
+if os.path.exists(bbquiet.STATE):
+    os.unlink(bbquiet.STATE)
+_gate, _held_up = threading.Event(), threading.Event()
+sch = bbquiet.Scheduler(lambda name: (_held_up.set(), _gate.wait(20), (True, "ok"))[2], log=lambda m: None, store=bbquiet.STATE)
+
+
+def _finishes(fn, wait=10):
+    """Whether fn() returns while whatever is in the way is still in the way."""
+    t = threading.Thread(target=fn, daemon=True)
+    t.start(); t.join(wait)
+    return not t.is_alive()
+
+
+sch.pause_until(EVE + H, NONE, EVE); sch.observe(API_RUNNING, NONE, EVE)
+ok(_held_up.wait(10) and _finishes(lambda: (sch.state(NONE, EVE), sch.undo())), "nothing waits for bzcli")
+_button = threading.Thread(target=lambda: sch.resume(lambda: (_gate.wait(20), "ok"), NONE, EVE), daemon=True)
+_button.start()
+ok(_finishes(lambda: (sch.state(NONE, EVE), sch.observe(API_RUNNING, NONE, EVE), sch.pause_until(EVE + H, NONE, EVE))),
+   "nor for the Resume button's")
+_gate.set(); _button.join(10)
+with bbapi._mutate():
+    _req = threading.Thread(target=lambda: sch.pause_until(EVE + 2 * H, NONE, EVE), daemon=True)
+    _req.start(); time.sleep(0.2)
+    ok(_req.is_alive() and _finishes(lambda: sch.state(NONE, EVE)), "a request that waits for the store's lock holds up no page")
+_req.join(10)
+_stop_at, _faults = time.time() + 1.5, []
+
+
+def _hammer(*calls):
+    n = 0
+    while time.time() < _stop_at:
+        n += 1
+        try:
+            calls[n % len(calls)](n)
+        except Exception as exc:
+            _faults.append(repr(exc))
+
+
+_threads = [threading.Thread(target=_hammer, args=a, daemon=True) for a in (
+    (lambda n: sch.pause_until(EVE + H + n, CONF, EVE), lambda n: sch.undo("pause")),
+    (lambda n: sch.skip(CONF, EVE), lambda n: sch.undo("skip")),
+    (lambda n: sch.resume(lambda: (True, "ok"), CONF, EVE), lambda n: sch.state(CONF, EVE)),
+    (lambda n: sch.observe(API_RUNNING, CONF, EVE + n), lambda n: sch.observe(_paused(EVE + 7200), CONF, EVE + n)))]
+for _t in _threads:
+    _t.start()
+for _t in _threads:
+    _t.join(20)
+ok(not any(_t.is_alive() for _t in _threads) and not _faults, "requests and polls together neither stick nor fail: %r" % _faults[:2])
+with open(bbquiet.STATE, encoding="utf-8") as fh:
+    ok(json.load(fh) == sch._held(), "and the file ends up with the last word")
+os.unlink(bbquiet.STATE)
+
+# The routes, over HTTP, with the schedule's file left as it was.
+_before = (bbweb._quiet, bbweb._latest, bbweb.bbctl.run, bbweb.bbctl.available, bbconfig.available, bbconfig._client_launched)
+_conf_before = bbquiet.load()
+bbquiet.save(CONF)
+bbweb._quiet = bbquiet.Scheduler(lambda name: (True, "ok"), log=lambda m: None, store=bbquiet.STATE)
+_httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _QuietHandler)
+threading.Thread(target=_httpd.serve_forever, daemon=True).start()
+_err, sys.stderr = sys.stderr, io.StringIO()
+try:
+    bbconfig.available = bbweb.bbctl.available = lambda: True
+    bbweb.bbctl.run = lambda name: (True, "done")
+    bbweb._latest = {"ok": True}
+    bbconfig._client_launched = lambda: False
+    _st, _got = _post("/manage/quiet/pause", '{"hours": 4}')
+    ok(_st == 200 and abs(_got["state"]["pause_until"] - time.time() - 4 * H) < 30 and _got["state"]["waiting"] is True,
+       "a pause can be asked for before the client is up, and says that it waits")
+    bbconfig._client_launched = lambda: True
+    _st, _got = _post("/manage/quiet/pause", '{"at": "07:00"}')
+    ok(_got["state"]["pause_until_str"].endswith("07:00") and _got["state"]["waiting"] is False and "clock" in _got,
+       "a time of day is read on the container's clock")
+    ok(_post("/manage/quiet/skip", "{}")[1]["state"]["skips"], "a window can be skipped")
+    ok(_post("/manage/quiet/pause", json.dumps({"until": time.time() + 6 * 86400}))[1].get("note"),
+       "a pause that ends a skip says so")
+    ok(_post("/manage/control/backup-now", "{}")[0] == 200 and not bbweb._quiet.one_off, "the Resume button cancels the pause")
+    _post("/manage/quiet/pause", '{"hours": 1}')
+    _rec, _secret = bbapi.create("resume", ["control:backup-now"])
+    ok(_post("/api/v1/control/backup-now", "{}", Authorization="Bearer " + _secret)[0] == 200 and not bbweb._quiet.one_off,
+       "and so does the API's backup-now")
+    bbapi.revoke(_rec["id"])
+    _post("/manage/quiet/pause", '{"hours": 1}'); _post("/manage/quiet/skip", "{}")
+    _got = _post("/manage/quiet/undo", '{"what": "pause"}')[1]["state"]
+    ok(_got["pause_until"] is None and _got["skips"], "undo takes back the one it names")
+    ok(_post("/manage/quiet/undo", "{}")[1]["state"]["skips"] == [], "and both when it names neither")
+    for _b in ('{"until": true}', '{"until": NaN}', '{"until": Infinity}', '{"until": 1}', '{"until": 99999999999}', "{}", "[]"):
+        _st, _got = _post("/manage/quiet/pause", _b)
+        ok(_st == 400 and _got.get("error"), "%s is answered 400: %r" % (_b, _got.get("error")))
+    ok(_post("/manage/quiet/undo", '{"what": "all"}')[0] == 400, "so is undoing something else")
+    ok(_post("/manage/quiet/skip", "{}", **{"X-Requested-With": ""})[0] == 403, "and a request from another site is refused")
+    ok(bbquiet.load() == CONF, "none of it touches the schedule, which is what gets exported")
+finally:
+    sys.stderr = _err
+    _httpd.shutdown(); _httpd.server_close()
+    (bbweb._quiet, bbweb._latest, bbweb.bbctl.run, bbweb.bbctl.available, bbconfig.available, bbconfig._client_launched) = _before
+    bbquiet.save(_conf_before)
+    if os.path.exists(bbquiet.STATE):
+        os.unlink(bbquiet.STATE)
+
+# The pages. The Settings page runs as it does for the unsaved edits above.
+for _name in ("SETTINGS_HTML", "STATUS_HTML"):
+    _page = getattr(bbweb, _name)
+    _ids = re.findall(r' id="([^"]+)"', _page.split("<script>")[0])
+    ok(len(_ids) == len(set(_ids)) and {"once-at", "once-skip", "quiet-clock"} <= set(_ids), "%s has the controls once" % _name)
+    ok('<label for="once-at">' in _page, "and a label on the time")
+if shutil.which("node"):
+    _ONCE_JS = _EDITS_JS[:_EDITS_JS.index("settle().then(function(){\n  el('win-add')")] + r"""
+var base = {enabled: true, in_window: false, next_start: 1, next_start_str: 'Wed 22:00', can_skip: 'next', morning: 'tomorrow'};
+var clock = {now: 1798500000, zone: 'UTC', utc_offset: 0}, asked = [], inner = global.fetch;
+stored['manage/quiet'].state = base; stored['manage/quiet'].clock = clock;
+global.fetch = function(url, opt){
+  if(opt && opt.method === 'POST') asked.push([url, JSON.parse(opt.body)]);
+  return inner(url, opt);
+};
+settle().then(poll).then(function(){
+  el('win-add').fire('click'); el('quiet-enabled').checked = true; el('quiet-enabled').fire('change');
+  el('once-at').value = '05:30';
+  out.before = [el('once-skip').textContent, el('once-morning').textContent, el('once-undo-skip').hidden, el('once-state').hidden];
+  var st = Object.assign({}, base, {can_skip: null, pause_until: 5, pause_until_str: 'Thu 05:30', waiting: true, pause_into_window: true,
+    resumes_str: 'Thu 07:00', skips: [{text: 'Wed 22:00 to 07:00', beside: 'Wed 23:00 to 01:00'}]});
+  ['pause', 'skip', 'undo'].forEach(function(w){ stored['manage/quiet/' + w] = {state: st, clock: clock, config: {enabled: false, windows: []}, note: 'So.'}; });
+  el('once-set').fire('click'); el('once-skip').fire('click');       // the second while the first is out
+  return settle();
+}).then(function(){
+  el('once-skip').fire('click'); return settle();
+}).then(function(){
+  look('after'); out.time = el('once-at').value;
+  out.text = el('once-state').textContent; out.note = el('once-msg').textContent;
+  out.shown = [el('once-skip').hidden, el('once-undo-skip').hidden, el('once-undo-pause').hidden];
+  refuse = true; el('once-1h').fire('click'); return settle();
+}).then(function(){
+  out.error = el('once-err').textContent; look('refused'); out.asked = asked; console.log(JSON.stringify(out));
+});
+"""
+    _run = subprocess.run(["node", "-e", _ONCE_JS], capture_output=True, text=True, timeout=60,
+                          input="\n".join(re.findall(r"<script>(.*?)</script>", bbweb.SETTINGS_HTML, re.S)))
+    _got = json.loads(_run.stdout) if _run.returncode == 0 and _run.stdout else {"error": _run.stderr[-1500:]}
+    ok(_got.get("before") == ["Skip the next window", "Pause until 07:00 tomorrow", True, True], "the buttons follow the state: %r" % _got)
+    ok(_got.get("after") == [1, True, False] and _got.get("refused") == [1, True, False] and _got.get("time") == "05:30",
+       "a pause or a skip leaves unsaved windows and the typed time alone: %r" % _got.get("after"))
+    ok(_got.get("asked") == [["manage/quiet/pause", {"at": "05:30"}], ["manage/quiet/skip", {}], ["manage/quiet/pause", {"hours": 1}]],
+       "the time goes as it was typed, and one request at a time: %r" % _got.get("asked"))
+    ok(_got.get("text") == "One-off pause until Thu 05:30. It starts once the client is running and signed in. "
+       "Quiet hours cover that time, so the backup stays paused until Thu 07:00. Skipping the window Wed 22:00 to 07:00. "
+       "The window Wed 23:00 to 01:00 covers some of the same time and is not skipped.", "the line says all of it: %r" % _got.get("text"))
+    ok(_got.get("shown") == [True, False, False] and _got.get("note") == "So." and _got.get("error") == "no",
+       "undo appears, and a refusal is shown: %r" % _got)
+    _got = _js(bbweb.SETTINGS_HTML, ["quietStateText"],
+               "var st = {enabled: true, in_window: true, window_end_str: '07:00', active: true};"
+               "return [quietStateText(st), quietStateText(Object.assign({pause_until: 5}, st)),"
+               " quietStateText(Object.assign({pause_until: 5, pause_into_window: true}, st))];")
+    ok(_got == ["In a window until 07:00. Paused by quiet hours.", "In a window until 07:00.",
+                "In a window until 07:00. Paused by quiet hours."], "a pause the window does not hold is not put down to it: %r" % _got)
+    _said = _js(bbweb.STATUS_HTML, ["esc", "two", "browserOffset", "clockDiffers", "renderNotices"],
+                "var box = {}; global.document = {getElementById: function(){ return box; }};"
+                "return [{active: true, in_window: true, enabled: true, window_end_str: '07:00'},"
+                " {active: true, pause_until: 5, pause_until_str: 'Thu 05:30'},"
+                " {active: true, pause_until: 5, pause_until_str: 'Thu 05:30', pause_into_window: true, resumes_str: 'Thu 07:00'},"
+                " {active: true, enabled: true}].map(function(q){ renderNotices({paused: true, health: [], quiet: q});"
+                " return box.innerHTML.replace(/<[^>]*>/g, ''); });")
+    ok(_said == ["Paused for quiet hours. The backup starts again when the window ends, at 07:00.",
+                 "Paused until Thu 05:30. The backup starts again then.",
+                 "Paused until Thu 05:30. Quiet hours cover that time, so the backup stays paused until Thu 07:00.",
+                 "Backup resuming. The pause is over, and the backup is being started again."],
+       "the Status tab agrees: %r" % _said)
 
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))

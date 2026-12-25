@@ -151,7 +151,8 @@ Both return:
 
 A pause is cooperative. The API asks the client to stop, and it does not touch the client's
 process. The API never stops a process by force. To end a pause, start a backup. There
-is no separate resume.
+is no separate resume. If quiet hours are on, or a pause until a chosen time is set on the
+Settings or Status tab, `backup-now` ends that pause too. The backup then runs until the next window.
 
 A pause does stop the uploads. Measured on a live backup: 8 transfers completed in the
 minute before the pause, and none at all in the two minutes after. The transfers started
@@ -364,7 +365,9 @@ when the client reports that the inherit finished badly.
 
 The pause as text, or `null` when not paused: `who` (`here`, `client` or `unknown`),
 `title`, `detail`, the client's `code`, `until` as epoch seconds and `until_str` as local
-`HH:MM`. `here` means the pause was set from the Monitor, this API or bzcli, and `client` means
+`HH:MM`, with the day in front when that is needed. For a pause held by quiet hours, or by a pause
+until a chosen time, `until_str` is when that ends and `until` is still the client's own deadline,
+which is set again every two hours. `here` means the pause was set from the Monitor, this API or bzcli, and `client` means
 the client paused itself, for example `ca_down_but_network_alive` when Backblaze's cluster
 authority is not answering.
 

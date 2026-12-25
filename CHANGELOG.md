@@ -173,6 +173,12 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - The quiet hours panel shows the container's time and zone, and every quiet hours time on the
   Settings and Status tabs is now in that zone. They were shown in the browser's zone, although the
   windows run on the container's clock. A line says so when the two differ.
+- You can pause the backup once, for 1 or 4 hours, until 07:00 or until a time you choose, from the
+  Settings and Status tabs. It works with quiet hours off, lasts longer than the client's own two
+  hours, survives a restart, and ends if you start the backup yourself. The Monitor tab and the
+  console monitor now give the time a pause really ends, for quiet hours too.
+- You can skip the next quiet hours window, or the rest of the one that is open. **Undo** takes back
+  a skip or a pause.
 
 ### Fixed
 
