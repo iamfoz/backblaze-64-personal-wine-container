@@ -16,7 +16,7 @@ open port.
 Standalone, for testing:
     python3 bb-monitor-web --host 127.0.0.1 --port 8099
 """
-import argparse, json, os, re, socket, sys, threading, time
+import argparse, json, os, re, socket, sys, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -1800,7 +1800,16 @@ document.getElementById('xfer-import').addEventListener('click', function(){
       rep.hidden = false; rep.scrollIntoView({block: 'nearest'});
     };
     post('manage/settings/import', {doc: doc, passphrase: document.getElementById('xfer-pass').value}).then(function(res){
-      if(!res.ok){ show('n-bad', 'Import failed. Nothing was changed.', [res.body.error || 'Could not import.']); return; }
+      // Only a write that failed answers with `applied`. Every other refusal
+      // comes from the checks, before anything is written.
+      if(!res.ok){
+        var why = [res.body.error || 'Could not import.'];
+        if(!res.body.applied){ show('n-bad', 'Import failed. Nothing was changed.', why); return; }
+        res.body.applied.forEach(function(s){ why.push('Applied before that: ' + s); });
+        show('n-bad', 'Import stopped partway.', why);
+        loadNotify(); loadQuiet(); loadNotices(); loadClient();
+        return;
+      }
       var lines = [], partial = false;
       (res.body.applied || []).forEach(function(s){ lines.push('Applied: ' + s); if(s.indexOf('not written') >= 0) partial = true; });
       (res.body.skipped || []).forEach(function(s){ lines.push('Skipped: ' + s); partial = true; });
@@ -4522,6 +4531,9 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             self._json(400, {"schema": bbapi.SCHEMA, "error": "bad request body"})
             return
+        if not isinstance(body, dict):
+            self._json(400, {"schema": bbapi.SCHEMA, "error": "the request body must be a JSON object"})
+            return
         opts = body.get("options") or []
         if not isinstance(opts, list) or not all(isinstance(o, str) for o in opts):
             self._json(400, {"schema": bbapi.SCHEMA, "error": "options must be a list of option names"})
@@ -4589,6 +4601,9 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or "{}") if n else {}
         except (ValueError, OSError):
             self._json(400, {"schema": bbapi.SCHEMA, "error": "bad request body"})
+            return
+        if not isinstance(body, dict):
+            self._json(400, {"schema": bbapi.SCHEMA, "error": "the request body must be a JSON object"})
             return
         key = str(body.get("key") or "").strip()
         try:
@@ -4921,6 +4936,9 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             self._json(400, {"error": "bad request body"})
             return
+        if not isinstance(body, dict):
+            self._json(400, {"error": "the request body must be a JSON object"})
+            return
         try:
             self._manage_post(path, body)
         except (ConnectionError, TimeoutError):
@@ -4930,6 +4948,12 @@ class Handler(BaseHTTPRequestHandler):
             # sees only a dropped connection.
             sys.stderr.write("bb-monitor-web: %s failed: %s\n" % (path, exc))
             self._json(500, {"error": str(exc)})
+        except (AttributeError, KeyError, OverflowError, TypeError):
+            # A field of the wrong kind, such as a number for a label. Left to
+            # escape, it closed the connection with no answer at all. Logged
+            # whole, in case the fault is here and not in the request.
+            sys.stderr.write("bb-monitor-web: %s: %s" % (path, traceback.format_exc()))
+            self._json(400, {"error": "malformed request"})
 
     def _manage_post(self, path, body):
         if path.startswith("/manage/tools/clear/"):
@@ -5186,6 +5210,11 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 report = bbsettings.import_(doc, str(body.get("passphrase") or "") or None,
                                             sections=[str(s) for s in sections] if sections else None)
+            except bbsettings.Stopped as exc:
+                # Not a 400: the file was sound, and part of it is in place.
+                sys.stderr.write("bb-monitor-web: settings import stopped at %s\n" % exc)
+                self._json(500, {"error": str(exc), "applied": exc.applied})
+                return
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return

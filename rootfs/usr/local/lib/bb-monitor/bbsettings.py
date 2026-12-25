@@ -15,7 +15,7 @@
 #   wine            the Wine patch switches, when set on the page. A switch the
 #                   destination's Wine does not carry is skipped with a note
 #   client          the Backblaze client's writable settings, as values.
-#                   Import writes them back through bzcli one at a time
+#                   Import writes back through bzcli the ones that differ
 #
 # Never in the file: the computer identity (hguid), the drive stamps under
 # .bzvol, the volume list, the drive selections and exclusions, or any backup
@@ -205,6 +205,8 @@ def _check_doc(doc):
         raise ValueError("the file is version %d and this build reads up to %d, so update the container first"
                          % (ver, VERSION))
     while ver < VERSION:
+        if ver not in MIGRATIONS:
+            raise ValueError("the file is version %d, which this build cannot read" % ver)
         doc = MIGRATIONS[ver](doc)
         ver += 1
         doc["version"] = ver
@@ -255,15 +257,44 @@ def _check_warnings(sec):
     return {"keys": keys, "hidden": sorted({str(k) for k in hidden})}
 
 
+class Stopped(ValueError):
+    """An import that failed while writing. `applied` names the sections that
+    were already in place by then."""
+
+    def __init__(self, message, applied):
+        super().__init__(message)
+        self.applied = applied
+
+
 def import_(doc, passphrase=None, sections=None, write_client=None):
     """Apply a settings file. Returns a report {applied, skipped, notes}, or
     raises ValueError with a message for the page before anything is written:
-    every section is checked first, so a bad file changes nothing.
+    every section is checked first, so a bad file changes nothing. What can
+    still go wrong after that is a write, such as a full disk, and that raises
+    Stopped, which carries what was applied before it.
 
     `sections` limits what is applied. None means everything in the file.
     `write_client` is the function that writes one client setting, for tests.
-    It defaults to bbconfig.write.
+    It defaults to bbconfig.write, without its re-read.
     """
+    try:
+        report, plan = _check(doc, passphrase, sections, write_client)
+    except (AttributeError, KeyError, OverflowError, TypeError) as exc:
+        # A value of a kind the checks did not expect, such as a list where the
+        # file has an object. Nothing has been written at this point.
+        raise ValueError("the file is not laid out as a settings file (%s)" % exc)
+    for name, step in plan:
+        try:
+            detail = step()
+        except Exception as exc:
+            raise Stopped("%s: %s" % (name, exc), report["applied"])
+        report["applied"].append(name if not detail else "%s: %s" % (name, detail))
+    return report
+
+
+def _check(doc, passphrase, sections, write_client):
+    """(report, plan): every section of the file checked, and the steps that
+    write them, with nothing written yet."""
     doc = _check_doc(doc)
     want = set(sections) if sections else set(SECTIONS)
     unknown = want - set(SECTIONS)
@@ -286,14 +317,13 @@ def import_(doc, passphrase=None, sections=None, write_client=None):
         if secrets is not None and "endpoints" in secrets:
             conf["endpoints"] = secrets["endpoints"]
         elif doc.get("omitted"):
-            conf["endpoints"] = []
+            conf["endpoints"] = bbnotify.load()["endpoints"]
             report["notes"].append("notification endpoints were not in the file (exported without a passphrase), so the existing ones are kept")
-        # save() validates as it writes, and there is no dry pass through the
-        # same checks, so a bad endpoint is reported from the write step, with
-        # the sections before it already applied. It runs first for that reason.
-        plan.append(("notifications", lambda c=conf, keep=bool(doc.get("omitted")): _save_notify(c, keep)))
+        rec = bbnotify.validate(conf)
+        plan.append(("notifications", lambda r=rec: (bbnotify.store(r), None)[1]))
     if "quiet_hours" in want and isinstance(secs.get("quiet_hours"), dict):
-        plan.append(("quiet_hours", lambda c=secs["quiet_hours"]: (bbquiet.save(c), None)[1]))
+        rec = bbquiet.validate(secs["quiet_hours"])
+        plan.append(("quiet_hours", lambda r=rec: bbquiet._write(bbquiet.CONF, r)))
     if "warnings" in want and isinstance(secs.get("warnings"), dict):
         rec = _check_warnings(secs["warnings"])
         plan.append(("warnings", lambda r=rec: _save_warnings(r)))
@@ -310,8 +340,8 @@ def import_(doc, passphrase=None, sections=None, write_client=None):
             raise ValueError("recovery.watchdog must be true or false")
         plan.append(("recovery", lambda v=wd: (bbrecover.save(v), None)[1]))
     if "doctor" in want and isinstance(secs.get("doctor"), dict):
-        bbdoctor.load()   # the store must be reachable, and save() validates the values
-        plan.append(("doctor", lambda c=secs["doctor"]: (bbdoctor.save(c), None)[1]))
+        rec = bbdoctor.validate(secs["doctor"])
+        plan.append(("doctor", lambda r=rec: (bbdoctor.save(r), None)[1]))
     if "mountpoints" in want and isinstance(secs.get("mountpoints"), dict):
         drives = secs["mountpoints"].get("drives")
         if not isinstance(drives, str) or bbmounts.letters(drives) != drives:
@@ -334,6 +364,8 @@ def import_(doc, passphrase=None, sections=None, write_client=None):
         rules = secs["exclusions"].get("rules")
         if not isinstance(rules, list):
             raise ValueError("exclusions.rules must be a list")
+        if len(rules) > bbexclude.MAX_RULES:
+            raise ValueError("at most %d managed rules" % bbexclude.MAX_RULES)
         checked = [bbexclude.normalise(r) for r in rules]    # every rule, before any write
         if bbexclude.load()["present"]:
             plan.append(("exclusions", lambda rs=checked: (bbexclude.save(rs), None)[1]))
@@ -351,24 +383,11 @@ def import_(doc, passphrase=None, sections=None, write_client=None):
         values = checked
         if values:
             if bbconfig.available():
-                plan.append(("client", lambda v=values: _write_client(v, write_client or bbconfig.write)))
+                plan.append(("client", lambda v=values: _write_client(v, write_client or _write_one)))
             else:
                 report["skipped"].append("client: no bzcli in this image")
 
-    for name, step in plan:
-        try:
-            detail = step()
-        except ValueError as exc:
-            raise ValueError("%s: %s" % (name, exc))
-        report["applied"].append(name if not detail else "%s: %s" % (name, detail))
-    return report
-
-
-def _save_notify(conf, keep_endpoints):
-    if keep_endpoints:
-        conf = dict(conf, endpoints=bbnotify.load()["endpoints"])
-    bbnotify.save(conf)
-    return None
+    return report, plan
 
 
 def _save_warnings(rec):
@@ -384,12 +403,48 @@ def _save_keys(records, enabled):
     return "%d key%s" % (len(records), "" if len(records) == 1 else "s")
 
 
+def _write_one(key, value):
+    return bbconfig.write(key, value, refresh=False)
+
+
+def _holds(reading, key, value):
+    """Whether the reading shows this setting at this value. None when it does
+    not say. The client reports some numbers as text, so what it holds goes
+    through the same check as the value did."""
+    cur = ((reading or {}).get("settings") or {}).get(key)
+    if cur is None:
+        return None
+    try:
+        return bbconfig._validate(key, cur)[1] == value
+    except ValueError:
+        return False
+
+
 def _write_client(values, write):
+    """Write what differs from the client's settings, then read them back once.
+    Every write and every path read is a Wine start of up to tens of seconds,
+    and the page is waiting for the answer."""
     done, failed = [], []
-    for key, value in values.items():
-        ok, detail = write(key, value)
-        (done if ok else failed).append(key if ok else "%s (%s)" % (key, detail))
+
+    def put(keys):
+        for key in keys:
+            ok, detail = write(key, values[key])
+            (done if ok else failed).append(key if ok else "%s (%s)" % (key, detail))
+
+    held = bbconfig.cached()
+    todo = [k for k, v in values.items() if not _holds(held, k, v)]
+    put(todo)
+    # The reading in hand can be a few minutes old, so a setting changed in the
+    # client's own window since then was passed over above. The new one shows it.
+    fresh = bbconfig.read(force=True)
+    missed = [k for k, v in values.items() if k not in todo and _holds(fresh, k, v) is False]
+    if missed:
+        put(missed)
+        bbconfig.read(force=True)
     out = "%d written" % len(done)
+    same = len(values) - len(done) - len(failed)
+    if same:
+        out += ", %d already set" % same
     if failed:
         out += ", not written: " + ", ".join(failed)
     return out

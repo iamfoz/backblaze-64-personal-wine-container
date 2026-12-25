@@ -76,6 +76,8 @@ def main():
     try:
         report = bbsettings.import_(doc, passphrase(args, needed="secrets" in doc), sections=args["only"])
     except (ValueError, OSError) as exc:
+        for s in getattr(exc, "applied", []):
+            print("applied: " + s)
         sys.exit("bb-settings: %s" % exc)
     for s in report["applied"]:
         print("applied: " + s)

@@ -1893,6 +1893,126 @@ try:
     bbsettings.import_(_bad, "hunter2", write_client=lambda k, v: (True, "")); ok(False, "a bad value is refused")
 except ValueError as exc:
     ok(bbquiet.load() == _before, "a bad value refuses the whole file before anything is written: %s" % exc)
+
+# Every section is checked before the first write. Each file here is sound in the
+# sections that come first and wrong in a later one.
+def _stores():
+    return (bbapi._read(), bbapi.enabled(), bbnotify.load(), bbquiet.load(), bbdismiss.load(), bbrecover.load(),
+            bbdoctor.load(), bbexclude.load())
+
+
+def _altered(change):
+    doc = json.loads(json.dumps(_sealed))
+    # Different from what is stored, so that a section written early shows.
+    doc["sections"]["notifications"]["skipped_threshold"] = 42
+    doc["sections"]["quiet_hours"] = {"enabled": False, "windows": [{"days": [1], "start": "01:00", "end": "02:00"}]}
+    change(doc["sections"], doc)
+    return doc
+
+
+_before = _stores()
+for _what, _change in (
+        ("a read depth out of range", lambda s, d: s["doctor"].update(read_depth=99)),
+        ("a malformed quiet window", lambda s, d: s["quiet_hours"].update(windows=[{"days": [9], "start": "x", "end": "y"}])),
+        ("too many exclusion rules", lambda s, d: s["exclusions"].update(rules=s["exclusions"]["rules"] * 201)),
+        ("warnings as a list", lambda s, d: s["warnings"].update(dismissed=["x"])),
+        ("events as a list", lambda s, d: s["notifications"].update(events=["frozen"])),
+        ("a thread count of Infinity", lambda s, d: s["client"]["settings"].update(num_backup_threads=float("inf"))),
+        ("version 0", lambda s, d: d.update(version=0)),
+        ("a negative version", lambda s, d: d.update(version=-1))):
+    try:
+        bbsettings.import_(_altered(_change), "hunter2", write_client=lambda k, v: (True, ""))
+        _said = "accepted"
+    except ValueError as exc:
+        _said = "refused"
+    except Exception as exc:
+        _said = "%s: %s" % (type(exc).__name__, exc)
+    ok(_said == "refused" and _stores() == _before, "%s refuses the file with every store as it was (%s)" % (_what, _said))
+    for _n, _c in ((bbnotify, _before[2]), (bbquiet, _before[3])):
+        _n.save(_c)
+    bbapi._write(_before[0]); bbapi.set_enabled(_before[1])
+
+# A disk that fills up can still stop it between two sections.
+_real_write = bbdismiss._write
+def _full(rec):
+    raise OSError(28, "No space left on device")
+bbdismiss._write = _full
+try:
+    bbsettings.import_(_altered(lambda s, d: None), "hunter2"); _exc = None
+except Exception as exc:
+    _exc = exc
+finally:
+    bbdismiss._write = _real_write
+ok(isinstance(_exc, ValueError) and getattr(_exc, "applied", None) == ["notifications", "quiet_hours"]
+   and "warnings" in str(_exc), "a write that fails says which sections were already in place: %r" % _exc)
+
+# Each bzcli call is a Wine start, and the page waits for all of them.
+_calls = []
+_client = {"num_backup_threads": "6", "net_auto_throttle": True, "net_throttle": "10", "max_filesize_mb": "4000",
+           "backup_on_battery": False, "numdays_warn_if_no_backup": "7", "online_hostname": "NAS",
+           "allow_network_tests": True}
+def _bzcli(args):
+    _calls.append(args[0])
+    if args[0] == "configure":
+        k, v = args[-1].split("=", 1)
+        _client[k] = v
+    return True, json.dumps(_client) if args[-1] == "/settings" else "{}", ""
+def _import_client(**changed):
+    doc = {"format": "bb64-settings", "version": 1, "sections": {"client": {"settings": dict(_file, **changed)}}}
+    _calls.clear()
+    return bbsettings.import_(doc)["applied"], _calls.count("configure"), _calls.count("report")
+_run_before, bbconfig._run = bbconfig._run, _bzcli
+_file = dict(_client)
+bbconfig.read(force=True)
+_got = _import_client(num_backup_threads=9, online_hostname="Attic")
+ok(_got == (["client: 2 written, 6 already set"], 2, len(bbconfig.PATHS)),
+   "an import writes the settings that differ and reads them back once: %r" % (_got,))
+ok(bbconfig.cached()["settings"]["num_backup_threads"] == "9", "and the reading in hand is the new one")
+_client.update(num_backup_threads="3")      # in the client's own window, after the last reading
+_got = _import_client(num_backup_threads=9, online_hostname="Attic")
+ok(_client["num_backup_threads"] == "9" and _got[1] == 1,
+   "a setting changed since the last reading is still put right: %r" % (_got,))
+bbconfig._run = _run_before
+
+# Bodies that are JSON and not what the route expects are answered, not dropped.
+import http.client, http.server
+_httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), bbweb.Handler)
+threading.Thread(target=_httpd.serve_forever, daemon=True).start()
+def _post(path, body, **headers):
+    c = http.client.HTTPConnection("127.0.0.1", _httpd.server_port, timeout=10)
+    try:
+        c.request("POST", path, body, dict({"X-Requested-With": "bb64"}, **headers))
+        r = c.getresponse()
+        return r.status, json.loads(r.read() or b"{}")
+    except http.client.HTTPException as exc:
+        return type(exc).__name__, {}
+    finally:
+        c.close()
+bbapi.set_enabled(True)
+_, _key = bbapi.create("bodies", ["read", "configure", "diagnose"])
+_bearer = {"Authorization": "Bearer " + _key}
+_tools_here, bbweb.bbtools.available = bbweb.bbtools.available, lambda name: True
+_err, sys.stderr = sys.stderr, io.StringIO()
+try:
+    _answers = [(p, b, _post(p, b, **h)) for p, b, h in (
+        ("/manage/quiet", "[1]", {}), ("/manage/quiet", "null", {}), ("/manage/keys", '"x"', {}),
+        ("/manage/keys", '{"label": 5}', {}), ("/manage/keys/revoke", '{"id": 5}', {}),
+        ("/manage/keys", '{"label": "a", "scopes": ["read"], "expires_days": "inf"}', {}),
+        ("/manage/notify", '{"events": [1]}', {}), ("/manage/doctor", '{"read_depth": Infinity}', {}),
+        ("/manage/settings/import", '{"doc": {"format": "bb64-settings", "version": 0, "sections": {}}}', {}),
+        ("/api/v1/client", "[]", _bearer), ("/api/v1/client", '{"key": "num_backup_threads", "value": Infinity}', _bearer),
+        ("/api/v1/tools/doctor", "[]", _bearer))]
+    bbdismiss._write = _full
+    _stop = _post("/manage/settings/import", json.dumps({"doc": _altered(lambda s, d: None), "passphrase": "hunter2"}))
+finally:
+    bbdismiss._write = _real_write
+    sys.stderr = _err
+    bbweb.bbtools.available = _tools_here
+    _httpd.shutdown(); _httpd.server_close()
+for _p, _b, _a in _answers:
+    ok(_a[0] == 400 and _a[1].get("error"), "POST %s %s is answered 400: %r" % (_p, _b[:60], _a))
+ok(_stop[0] == 500 and _stop[1].get("applied") == ["notifications", "quiet_hours"],
+   "an import that stopped partway answers with what it had applied: %r" % (_stop,))
 bbconfig.available = _avail_before
 
 # ---- the event stream -------------------------------------------------------------------

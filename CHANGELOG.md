@@ -225,6 +225,13 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - A settings file exported without a passphrase no longer includes the body of a custom
   notification, where some services take their key. The monitor has also stopped writing the full
   path of every large file to a log in `/tmp` that grew without limit.
+- Importing a settings file that has a mistake in it now changes nothing. Some sections were only
+  checked as they were written, so a bad quiet-hours or bb-doctor value stopped the import after API
+  keys and notifications had been replaced, while the page said "Nothing was changed". If a write
+  fails partway, such as on a full disk, the page and `bb-settings` say what was already applied.
+- Importing client settings is much faster. It writes only the settings that differ and reads them
+  back once; a full import used to start Wine 48 times. A request whose JSON has the wrong shape is
+  also answered with an error now, where the connection used to be dropped.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start
