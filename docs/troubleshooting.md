@@ -102,9 +102,9 @@ With `--fix`, `bb-doctor` repairs these:
 - the file that lets Backblaze's own updater pass its Windows version check
 - missing links to your drives, and missing images in the Backblaze window
 - a stopped Backblaze service, a stuck upload, a stale lock or leaked open files
-- a drive's identity file, `.bzvol/bzvol_id.xml`, when it differs from Backblaze's own record. The old file is kept beside it.
+- a drive's identity file, `.bzvol/bzvol_id.xml`, when it differs from Backblaze's own record for that drive letter. The old file is kept beside it. If you've put a different disk at a letter that was already backed up, don't use `--fix`: the new disk would take on the old one's identity.
 
-It repairs a fault only when the cause is certain. For anything else, such as too little memory or a full disk, it tells you what to do.
+Each repair is counted at the end of the report and listed on the Status tab. For anything else, such as too little memory or a full disk, it tells you what to do.
 
 ## What bb-report collects
 

@@ -285,6 +285,14 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   On `latest-patched` and `beta`, remove the variable to follow Backblaze's newest client.
 - `bb-version` says when the client is held at one version, and by what. It used to say that a
   restart would install a newer client, which a pinned container never does.
+- `bb-doctor` no longer gives advice for faults that aren't there: a folder whose permissions have
+  been fixed, a share that is readable through a group in `SUP_GROUP_IDS`, "no swap" on a 16 GB host
+  or one with under 1 GB of swap, and pinning the client on `latest-patched`, whose Wine already has
+  that fix. It also sees a read-only drive whose path has a space in it as read-only.
+- `bb-doctor --fix` says it has released leaked open files only when Backblaze's service is running
+  again and the number of open files has fallen; it used to say so whatever happened. Repairing a
+  drive's identity file now counts as a repair and shows on the Status tab, where it was listed as
+  "ok" and never recorded.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

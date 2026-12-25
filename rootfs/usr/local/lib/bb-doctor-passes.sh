@@ -7,7 +7,8 @@
 # transmit log never goes quiet. The fault shows only in the log's error
 # line. Seen with client 10.0.3.1075 under an unpatched Wine, where
 # bzserv cannot open the pass it launched, takes it for dead and deletes the
-# lock under it. The beta's Wine carries the fix.
+# lock under it. The project's own Wine carries the fix, behind the switch
+# WINE_SERVICE_TOKEN.
 #
 # Only losses since the last pass that got past that point count. A pass that
 # loses the lock aborts before it records its bz_done file. One that records
@@ -53,12 +54,20 @@ else
     _pl_lost="${_pl_counts%% *}"
     _pl_total="$(printf '%s' "$_pl_counts" | cut -d' ' -f2)"
     _pl_ver="$(grep -o "my_bztransmit_version=[0-9.]*" "$_pl_log" 2>/dev/null | tail -1 | sed 's/.*=//')"
-    _pl_variant="$(sed -n 's/^variant=//p' /etc/bb-build 2>/dev/null)"
+    # What the running Wine was started with, from the file startapp.sh wrote.
+    # Not the image's name: more than one image has the fix. WineHQ's Wine has
+    # no such line.
+    _pl_tok="$(sed -n 's/^WINE_SERVICE_TOKEN=//p' "${BB_WS_APPLIED:-/tmp/.bb-wine-switches-applied}" 2>/dev/null | head -1)"
+    # Nor does a Wine that has the fix from upstream, where there is no switch.
+    [ -z "$_pl_tok" ] && command -v bb_ws_state >/dev/null 2>&1 \
+        && [ "$(bb_ws_state WINE_SERVICE_TOKEN)" = upstream ] && _pl_tok=1
     if [ "${_pl_lost:-0}" -ge 2 ]; then
         BAD "the client lost its four-hour lock ${_pl_lost} times since a pass last got past that point, so no backup pass completes"
-        NOTE "bzserv cannot open the pass it launched, takes it for dead and deletes the lock under it. Client ${_pl_ver:-unknown}. Seen with 10.0.3.1075 under an unpatched Wine."
-        case "$_pl_variant" in
-            beta*) NOTE "this image's Wine carries the fix for that, so this is something else: run bb-report and open an issue with the bundle." ;;
+        [ "$_pl_tok" = 1 ] \
+            || NOTE "bzserv cannot open the pass it launched, takes it for dead and deletes the lock under it. Client ${_pl_ver:-unknown}. Seen with 10.0.3.1075 under an unpatched Wine."
+        case "$_pl_tok" in
+            1) NOTE "client ${_pl_ver:-unknown}. This Wine has the fix for the known cause and it is on, so this is something else: run bb-report and open an issue with the bundle." ;;
+            0) NOTE "this image's Wine has the fix, but it is off. Turn on the service token (Settings, Wine patches, or WINE_SERVICE_TOKEN=1) and restart the container." ;;
             *) NOTE "set BACKBLAZE_VERSION=10.0.1.1069 on the container and restart: the pinned version is installed over the newer one. The beta image runs 10.0.3.1075 with a patched Wine." ;;
         esac
     elif [ "${_pl_total:-0}" -ge 2 ]; then
