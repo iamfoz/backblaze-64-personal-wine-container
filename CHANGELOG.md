@@ -173,6 +173,12 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- The Unraid template sets **Backblaze Version** to 10.0.1.1069. It was empty, which Unraid passes
+  on as an empty variable, so the stable image lost its pin and installed a client that can't finish
+  a backup. An existing installation keeps its saved empty value: enter 10.0.1.1069 there yourself.
+  On `latest-patched` and `beta`, remove the variable to follow Backblaze's newest client.
+- `bb-version` says when the client is held at one version, and by what. It used to say that a
+  restart would install a newer client, which a pinned container never does.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

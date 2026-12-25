@@ -132,6 +132,8 @@ Every image is at `ghcr.io/iamfoz/backblaze-personal-wine`. Start with `latest`.
 
 To switch, change the tag and keep the same `/config` folder. Copy that folder first: a newer Wine upgrades it, and an older Wine may not be able to use it afterwards.
 
+On Unraid, also remove the **Backblaze Version** variable when you move to `latest-patched` or `beta`, because the template sets it to the version the stable images need.
+
 > [!WARNING]
 > Only go back to that copy if no backup has run since you made it. An older copy no longer matches Backblaze's records, which can cause a [safety freeze](https://www.backblaze.com/computer-backup/docs/safety-freeze): backups stop, and you may have to upload everything again. If the older image can't use the folder you have, start with an empty one, sign in and choose [Inherit Backup State](https://www.backblaze.com/computer-backup/docs/use-the-inherit-backup-state-option). Never run two containers from copies of the same `/config`.
 
@@ -256,7 +258,7 @@ Most people need only these. The [settings reference](docs/settings.md) lists ev
 |---|---|---|
 | `TZ` | `Etc/UTC` | The [time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), such as `Europe/London` |
 | `USER_ID`, `GROUP_ID` | `1000` (`99` and `100` on Unraid) | The user and group the client runs as |
-| `BACKBLAZE_VERSION` | `10.0.1.1069` on the stable images, empty on `latest-patched` and `beta` | Keeps the client at one version. Empty installs Backblaze's newest at each start. |
+| `BACKBLAZE_VERSION` | `10.0.1.1069` on the stable images and in the Unraid template, empty on `latest-patched` and `beta` | Keeps the client at one version. Empty installs Backblaze's newest at each start. |
 | `ENABLE_WATCHDOG` | `false` | `true` turns on automatic recovery |
 | `DISPLAY_WIDTH`, `DISPLAY_HEIGHT` | `900`, `700` | The size of the desktop in pixels |
 | `SECURE_CONNECTION` | `0` | `1` turns on HTTPS |
