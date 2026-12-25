@@ -315,7 +315,11 @@ def _check(doc, passphrase, sections, write_client):
     if "notifications" in want and isinstance(secs.get("notifications"), dict):
         conf = dict(secs["notifications"])
         if secrets is not None and "endpoints" in secrets:
-            conf["endpoints"] = secrets["endpoints"]
+            # The file is the whole endpoint, so a blank token in it means none,
+            # not "keep the one stored here".
+            conf["endpoints"] = [dict(e, clear_token=True) if isinstance(e, dict) else e
+                                 for e in secrets["endpoints"]] \
+                if isinstance(secrets["endpoints"], list) else secrets["endpoints"]
         elif doc.get("omitted"):
             conf["endpoints"] = bbnotify.load()["endpoints"]
             report["notes"].append("notification endpoints were not in the file (exported without a passphrase), so the existing ones are kept")
