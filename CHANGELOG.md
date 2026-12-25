@@ -176,8 +176,8 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - The HTTP API's `?fields=` works when the comma is percent-encoded, as most HTTP libraries send it;
   the reply used to hold only `schema` and `ok`. `/api/v1/metrics` has a `bb64_health_warning` gauge
   for a scan stopped at a directory, which no alert could see before, and names each metric once, as
-  strict Prometheus parsers require. A web page on an allowed origin can read a refused key, or an
-  API that is switched off, where the browser used to report only a network error.
+  strict Prometheus parsers require. While at least one key is active, a web page on an allowed
+  origin can tell a refused key, or an API that is switched off, from a network error.
 - The API guide and `openapi.json` describe what the server sends: `skipped_files` is an object and
   not a number, several fields and error codes were missing, and some types were wrong. `bb-apikey`
   says when the API is switched off, as a new key does not work until it is on again.
