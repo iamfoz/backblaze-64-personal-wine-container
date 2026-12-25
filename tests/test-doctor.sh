@@ -13,7 +13,9 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/../rootfs/usr/local/bin/bb-doctor"
-FX="$(mktemp -d)"; trap 'rm -rf "$FX"' EXIT
+# Without this the paths below would start at /, so stop here if it is not made.
+FX="$(mktemp -d)" && [ -d "$FX" ] || { echo "cannot make a temporary folder" >&2; exit 1; }
+trap 'rm -rf "$FX"' EXIT
 PFX="$FX/config/wine/"
 BZ="${PFX}dosdevices/c:/ProgramData/Backblaze/bzdata"
 mkdir -p "$BZ/bzlogs/bztransmit" "$BZ/bzbackup" "${PFX}drive_c" "$FX/proc" "$FX/bin"
@@ -22,7 +24,8 @@ LOCK="$BZ/bzbackup/lock_bzfileid_4_hour_lock.lck"
 
 # Point the script's /proc scans at the fixture. The data paths follow from
 # WINEPREFIX. Stub the two external commands: bb-health answers OK so the
-# doctor's check decides, and curl answers reachable instantly.
+# doctor's check decides, and curl answers reachable instantly. The patched Wine
+# goes in front of PATH, so its folder comes out or the stub below is not the one run.
 sed -e "s#/proc/\[0-9\]\*/cmdline#$FX/proc/[0-9]*/cmdline#g" \
     -e "s#^MEMINFO=.*#MEMINFO=$FX/meminfo#" \
     -e "s#^CG_EVENTS=.*#CG_EVENTS=$FX/memory.events#" \
@@ -31,6 +34,7 @@ sed -e "s#/proc/\[0-9\]\*/cmdline#$FX/proc/[0-9]*/cmdline#g" \
     -e "s#\"/proc/\$p/cmdline\"#\"$FX/proc/\$p/cmdline\"#g" \
     -e "s#^stop_process() { kill \"\$1\" 2>/dev/null; }#stop_process() { rm -rf \"$FX/proc/\$1\"; }#" \
     -e "s#/proc/uptime#$FX/proc/uptime#g" \
+    -e "s#/opt/wine/bin:##" \
     -e "s#^wineserver_fds() {#wineserver_fds() { cat \"$FX/fds\" 2>/dev/null; return 0; }; _real_fds() {#" \
     "$SRC" > "$FX/bb-doctor"
 chmod +x "$FX/bb-doctor"
@@ -87,6 +91,10 @@ spam(){ for i in $(seq 1 "$1"); do echo "10:00:0$i - Failed to grab fourHourLock
 # monitor reads. The library is sourced by absolute path, redirected here.
 sed -i.bak "s#^\. /usr/local/lib/bb-record.sh#. $HERE/../rootfs/usr/local/lib/bb-record.sh#" "$FX/bb-doctor" && rm -f "$FX/bb-doctor.bak"
 export BB_RECOVERY_LOG="$FX/recovery.log"
+# The doctor's drives and its other parts come from the fixture too: in a real
+# container they are the user's drives, and --fix rewrites the stamp on one.
+export BB_DRIVE_ROOT="$FX/mnt" BB_DOCTOR_LIB="$FX/lib"
+mkdir -p "$BB_DRIVE_ROOT" "$BB_DOCTOR_LIB"
 run(){ env WINEPREFIX="$PFX" PATH="$FX/bin:$PATH" "$FX/bb-doctor" "$@" 2>/dev/null; }
 
 # The full wedge signature: a 30-minute lock nothing live created, grab
@@ -159,6 +167,18 @@ printf 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.
 meminfo 9 0 8 1
 has "$(run)" "\[warn\] swap is three quarters used with under 1 GB of RAM available" "memory: nearly full swap with no RAM left warns"
 rm -f "$FX/meminfo"
+
+# ---- the drives and the script's other parts are the ones it is pointed at -------
+# Also what keeps this suite away from the real ones in a container.
+mkdir -p "$BB_DRIVE_ROOT/drive_q"
+for p in asuser drives config passes skipped; do echo "OK 'part $p from the fixture'" > "$BB_DOCTOR_LIB/bb-doctor-$p.sh"; done
+out="$(run)"
+has "$out" "\[FAIL\] $BB_DRIVE_ROOT/drive_q is mounted but not mapped" "paths: a drive is looked for where BB_DRIVE_ROOT says"
+[ "$(grep -c "part .* from the fixture" <<<"$out")" = 5 ] && echo "PASS paths: all five parts come from BB_DOCTOR_LIB" || { echo "FAIL paths: not all five parts come from BB_DOCTOR_LIB"; FAILED=$((FAILED+1)); }
+run --fix >/dev/null
+[ "$(readlink "${PFX}dosdevices/q:")" = "$BB_DRIVE_ROOT/drive_q/" ] && echo "PASS paths: --fix links the drive found there" || { echo "FAIL paths: --fix did not link the drive"; FAILED=$((FAILED+1)); }
+[ -z "$(find "${PFX}dosdevices" -lname '/drive_*')" ] && echo "PASS paths: and nothing outside the fixture" || { echo "FAIL paths: a drive outside the fixture was linked"; FAILED=$((FAILED+1)); }
+rm -rf "$BB_DRIVE_ROOT/drive_q" "${PFX}dosdevices/q:" "$BB_DOCTOR_LIB"/*
 
 # ---- the three on-demand repairs: service, stuck pass, manifest ---------------------
 # The fixture's wine stub "starts" the service by putting a bzserv.exe entry in

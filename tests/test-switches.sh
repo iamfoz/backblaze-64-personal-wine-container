@@ -14,7 +14,9 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$HERE/.."
 LIB="$ROOT/rootfs/usr/local/lib/bb-wine-switches.sh"
 REG="$ROOT/rootfs/usr/local/share/bb64/wine-switches.tsv"
-FX="$(mktemp -d)"; trap 'rm -rf "$FX"' EXIT
+# Without this the paths below would start at /, so stop here if it is not made.
+FX="$(mktemp -d)" && [ -d "$FX" ] || { echo "cannot make a temporary folder" >&2; exit 1; }
+trap 'rm -rf "$FX"' EXIT
 MAN="$FX/bb64-patches"; STORE="$FX/wine-switches.json"; APPLIED="$FX/applied"
 FAILED=0
 is(){ if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1 (got '$2', want '$3')"; FAILED=$((FAILED+1)); fi; }
@@ -30,8 +32,10 @@ applied wine-mountpoint-dirs builtin
 applied wine-heap-lfh-reuse switch
 applied wine-anon-device-removable switch'
 
-# Run the helper with a clean environment: only the variables given here.
-ws(){ env -i PATH="$PATH" BB_WS_REGISTRY="$REG" BB_WS_MANIFEST="$MAN" BB_WS_STORE="$STORE" BB_WS_APPLIED="$APPLIED" "$@"; }
+# Run the helper with a clean environment: only the variables given here. The two
+# records of the Wine version are among them, or the start-up block would write
+# over a real container's.
+ws(){ env -i PATH="$PATH" BB_WS_WINE_NOW="$FX/wine-now" BB_WS_WINE_HIGH="$FX/wine-high" BB_WS_REGISTRY="$REG" BB_WS_MANIFEST="$MAN" BB_WS_STORE="$STORE" BB_WS_APPLIED="$APPLIED" "$@"; }
 resolve(){ ws "$@" sh -c '. "$0"; bb_ws_resolve' "$LIB" | cut -d' ' -f1,2 | tr '\n' ' ' | sed 's/ $//'; }
 
 # Every row has seven tab-separated fields and a known class.

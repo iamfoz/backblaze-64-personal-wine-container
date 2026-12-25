@@ -15,7 +15,9 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+# Without this the paths below would start at /, so stop here if it is not made.
+TMP="$(mktemp -d)" && [ -d "$TMP" ] || { echo "cannot make a temporary folder" >&2; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
 FAILED=0
 CHECKED=0
 
@@ -109,6 +111,25 @@ for f in $(find "$ROOT/rootfs" \
     case "$f" in
         */usr/local/lib/*.sh) check_sh "$f" ;;
     esac
+done
+
+# ---- the suites themselves ----------------------------------------------------------
+# Each shell suite works in a folder from mktemp. When that failed, the suites
+# carried on with paths that started at /, and wrote over programs in /bin. Only
+# the lines up to the mktemp are run here, with a mktemp that fails.
+mkdir -p "$TMP/bin"
+printf '#!/bin/sh\nexit 1\n' > "$TMP/bin/mktemp"
+chmod +x "$TMP/bin/mktemp"
+for f in "$HERE"/test-*.sh; do
+    { awk '{print} /^[A-Z]+="\$\(mktemp/{exit}' "$f"; echo 'echo carried-on'; } > "$TMP/start.sh"
+    rel="tests/$(basename "$f")"
+    if ! grep -q '="$(mktemp' "$TMP/start.sh"; then
+        bad "suite   $rel: no mktemp line was found to check"
+    elif PATH="$TMP/bin:$PATH" bash "$TMP/start.sh" 2>/dev/null | grep -q carried-on; then
+        bad "suite   $rel carries on without its temporary folder"
+    else
+        ok "suite   $rel stops without its temporary folder"
+    fi
 done
 
 # ---- the inline page scripts ------------------------------------------------------

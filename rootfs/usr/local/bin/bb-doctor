@@ -142,11 +142,16 @@ oldest_proc_min() {
     echo "$oldest"
 }
 
+# Where the drives are mounted and where the other parts of this script are. The
+# test suite sets both, because under --fix this script changes the drives it finds.
+DRIVE_ROOT="${BB_DRIVE_ROOT:-}"
+DOCTOR_LIB="${BB_DOCTOR_LIB:-/usr/local/lib}"
+
 # Run as the container user, not root: root passes every permission test, so
 # the ownership checks could not fail from the console. Before the first line
 # of output, so the re-run prints the report once. See
 # /usr/local/lib/bb-doctor-asuser.sh.
-[ -r /usr/local/lib/bb-doctor-asuser.sh ] && . /usr/local/lib/bb-doctor-asuser.sh
+[ -r "$DOCTOR_LIB/bb-doctor-asuser.sh" ] && . "$DOCTOR_LIB/bb-doctor-asuser.sh"
 
 echo "Backblaze container check"
 echo
@@ -311,21 +316,22 @@ echo
 echo "Backup drives"
 found=0
 for x in d e f g h i j k l m n o p q r s t u v w x y z; do
-    [ -d "/drive_${x}" ] || continue
+    drive="${DRIVE_ROOT}/drive_${x}"
+    [ -d "$drive" ] || continue
     found=$((found+1))
     link="${PREFIX}dosdevices/${x}:"
     if [ -e "$link" ]; then
         if [ -r "$link" ] && ls "$link" >/dev/null 2>&1; then
-            OK "/drive_${x} mapped to ${x}: and readable"
+            OK "${drive} mapped to ${x}: and readable"
         else
             BAD "${x}: is mapped but not readable - check permissions and USER_ID/GROUP_ID"
         fi
     else
-        BAD "/drive_${x} is mounted but not mapped to a Wine drive letter"
+        BAD "${drive} is mounted but not mapped to a Wine drive letter"
         if [ "$FIX" = 1 ]; then
             # -f: the path may already exist as a DANGLING symlink (stale target
             # from an older layout), the state that needs repair.
-            ln -sfn "/drive_${x}/" "$link" 2>/dev/null \
+            ln -sfn "${drive}/" "$link" 2>/dev/null \
                 && FIXED "linked ${x}: (restart the container so Wine picks it up)"
         else
             NOTE "re-run with --fix, or restart the container."
@@ -339,11 +345,11 @@ echo
 # Source drives: whether the container user can read each drive, whether the
 # client still recognises it, folders that are separate filesystems, and how
 # fast a chunk reads. See /usr/local/lib/bb-doctor-drives.sh.
-[ -r /usr/local/lib/bb-doctor-drives.sh ] && . /usr/local/lib/bb-doctor-drives.sh
+[ -r "$DOCTOR_LIB/bb-doctor-drives.sh" ] && . "$DOCTOR_LIB/bb-doctor-drives.sh"
 
 # Client settings, read from bzcli rather than inferred from files on disk.
 # See /usr/local/lib/bb-doctor-config.sh.
-[ -r /usr/local/lib/bb-doctor-config.sh ] && . /usr/local/lib/bb-doctor-config.sh
+[ -r "$DOCTOR_LIB/bb-doctor-config.sh" ] && . "$DOCTOR_LIB/bb-doctor-config.sh"
 
 echo "Storage"
 if [ -w /config ]; then OK "/config is writable"; else BAD "/config is not writable - set USER_ID/GROUP_ID to match the host owner"; fi
@@ -583,7 +589,7 @@ echo
 
 # ---- Connectivity ---------------------------------------------------------------------
 # Backup passes: whether they complete. See /usr/local/lib/bb-doctor-passes.sh.
-[ -r /usr/local/lib/bb-doctor-passes.sh ] && . /usr/local/lib/bb-doctor-passes.sh
+[ -r "$DOCTOR_LIB/bb-doctor-passes.sh" ] && . "$DOCTOR_LIB/bb-doctor-passes.sh"
 
 echo "Connectivity"
 # The same six mirrors bb-version polls. One mirror being down or geo-routed away
@@ -603,7 +609,7 @@ echo
 
 # Skipped files, before the summary so its warnings count in the totals. See
 # /usr/local/lib/bb-doctor-skipped.sh.
-[ -r /usr/local/lib/bb-doctor-skipped.sh ] && . /usr/local/lib/bb-doctor-skipped.sh
+[ -r "$DOCTOR_LIB/bb-doctor-skipped.sh" ] && . "$DOCTOR_LIB/bb-doctor-skipped.sh"
 
 echo "-----------------------------------------------------------------"
 echo "${ok} ok$([ "$info" -gt 0 ] && echo ", ${info} info"), ${warn} warning(s), ${bad} problem(s)$([ "$fixed" -gt 0 ] && echo ", ${fixed} fixed")"
