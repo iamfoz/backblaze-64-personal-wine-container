@@ -260,6 +260,15 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   the first one's chunks. The timeline also counted some files Backblaze already held as uploaded,
   the lost-lock warning went away at each new day's log, and a full `/config` could wipe the
   progress history.
+- The Copy button for a new API key says Copied only when the key was copied, and otherwise shows
+  the key to copy by hand. Over plain http, where browsers offer no clipboard, it said Copied
+  without copying anything, and the key is shown only once. A dismissed warning also stays gone; it
+  used to come back on the Status tab for up to 15 seconds.
+- The web pages fit a phone's screen, name their language, label the client settings' boxes and let
+  the keyboard scroll the 24-hour list. The Monitor used to scroll sideways on a phone. A slow
+  upload no longer reads `~0 Mbit/s`, a scan takes its warning colour, quiet hours that are switched
+  off say so, and the status summary names the build while the monitor is starting. A request to the
+  API that carried a body it did not need no longer spoils the next one on the same connection.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

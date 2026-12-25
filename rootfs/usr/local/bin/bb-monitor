@@ -295,7 +295,7 @@ def draw(scr,d,st):
 
     # ---- Status: whole chunks wrap to width, never split ----
     r=d["rate"]; rcol=GOOD if r>=1 else (WARN if r>0.05 else BAD)
-    stt=d["state"]; scol=GOOD if stt=="Transmitting" else (WARN if stt in("Scanning","Preparing") else NORM)
+    stt=d["state"]; scol=GOOD if stt=="Transmitting" else (WARN if stt.startswith(("Scanning","Producing","Preparing")) else NORM)
     # The pause in words beside the state: who set it and until when. A bare
     # "Paused" is the question this answers, the same as on the web pages.
     pl=d.get("pause_label")
@@ -333,7 +333,8 @@ def draw(scr,d,st):
     def add(group,key,chunk):
         if key not in hidden: _slot[group].append(chunk)
     add("NOW","state",txt([("State: ",NORM),(stt,scol)]+([(pl_txt,NORM)] if pl_txt else [])))
-    add("NOW","rate",txt([("Up: ",NORM),("%.2f MB/s"%r,rcol),(" (~%d Mbit/s) "%(r*8),NORM),
+    mbit=r*1048576*8/1e6
+    add("NOW","rate",txt([("Up: ",NORM),("%.2f MB/s"%r,rcol),((" (~%.1f Mbit/s) " if mbit<9.95 else " (~%.0f Mbit/s) ")%mbit,NORM),
                           (spark(_rate_hist,14),GOOD)]))
     add("NOW","threads",txt([("Threads: ",NORM),("%d"%d["threads"],NORM)]))
     add("NOW","chunks",txt([("Chunks/60s: ",NORM),("%d"%d["chunks"],NORM)]))
