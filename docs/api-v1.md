@@ -416,7 +416,8 @@ against. On a live container `observed` has been seen above it.
 ### `milestones`
 
 `null`, or a list of `{key, label, at}` for milestones passed within the last week: `pct25`,
-`pct50`, `pct75` and `tb1`, the first terabyte. Each appears once, for a week.
+`pct50`, `pct75` and `tb1`, the first terabyte. Each appears once, for a week. One that the
+backup had already passed when the container first saw it is not listed.
 
 ### `progress_history`
 
@@ -594,7 +595,7 @@ has recorded anything. Each entry:
 
 Present for the seven days after a first backup finishes, then `null` forever. It occurs
 one time only. The container records the moment on disk, so files that you add later cannot
-repeat it.
+repeat it. A backup that had already finished when the container first saw it stays `null`.
 
 | Field | Type | Meaning |
 |---|---|---|

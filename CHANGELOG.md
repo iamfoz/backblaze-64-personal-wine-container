@@ -173,6 +173,13 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- Notifications no longer report things that did not happen. Restarting the container during a stall
+  sent "Backup stalled cleared" and then the stall again, and a container that took over an older
+  backup announced its first backup and every milestone as new. The skipped-files message also said
+  that no files were skipped while some still were, and now gives the number.
+- The notification for passes losing the four-hour lock is now sent, where before it never was, and
+  the one for a scan stopped at a directory says what is wrong instead of just "scanstop". Quiet
+  hours that start in the hour skipped when the clocks go forward now run that night.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

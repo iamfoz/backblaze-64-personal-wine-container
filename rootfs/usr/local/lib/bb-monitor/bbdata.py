@@ -813,6 +813,7 @@ def upload_history(days=7):
 
 # ---- the completion moment ----------------------------------------------
 DONE_MARK = "/config/.bb-first-backup-done"
+DONE_WAITING = "waiting"      # the mark's content while the first backup is still going
 CELEBRATE_DAYS = 7
 
 
@@ -821,12 +822,14 @@ def completion(data=None):
 
     A latch rather than a live reading: once written it is never celebrated
     again, so new files pushing the remainder back over the threshold cannot
-    replay it. Returns {days, total_bytes, done_at} while the moment is fresh,
-    None otherwise.
+    replay it. A backup already caught up when it is first seen finished some
+    other time, so that is latched without a word. Returns {days, total_bytes,
+    done_at} while the moment is fresh, None otherwise.
     """
     b = data if data is not None else backup_totals()
     mark = read(DONE_MARK)
-    if mark:
+    waiting = mark.strip() == DONE_WAITING
+    if mark and not waiting:
         m = re.search(r'done_at=(\d+) days=(\d+) bytes=(\d+)', mark)
         if not m:
             return None
@@ -845,6 +848,14 @@ def completion(data=None):
     if not b or not b.get("total") or not b.get("done"):
         return None
     if max(0, b["total"] - b["done"]) > b["total"] * CAUGHT_UP_FRACTION:
+        # On disk, so that a restart before the backup finishes does not make
+        # the finish look like old news.
+        if not waiting:
+            try:
+                with open(DONE_MARK, "w", encoding="utf-8") as fh:
+                    fh.write(DONE_WAITING + "\n")
+            except OSError:
+                pass
         return None
     # The day count comes from the client's record of when the first file
     # went up, not from first_backup(), which returns None the moment a backup
@@ -855,13 +866,16 @@ def completion(data=None):
     if not t.isdigit():
         return None
     days = int((time.time() - int(t) / 1000.0) / 86400.0)
+    now = int(time.time()) if waiting else 0
     try:
         with open(DONE_MARK, "w", encoding="utf-8") as fh:
             fh.write("done_at=%d days=%d bytes=%d\n"
-                     % (int(time.time()), days, b.get("total") or 0))
+                     % (now, days, b.get("total") or 0))
     except OSError:
         return None
-    return {"done_at": int(time.time()), "days": days,
+    if not waiting:
+        return None
+    return {"done_at": now, "days": days,
             "total_bytes": b.get("total") or 0}
 
 
@@ -1906,10 +1920,14 @@ def milestones(data=None):
     if not b or not b.get("total") or not b.get("done"):
         return None
     try:
-        marks = json.loads(read(MILESTONES_MARK) or "{}")
-        if not isinstance(marks, dict):
-            marks = {}
+        marks = json.loads(read(MILESTONES_MARK))
     except ValueError:
+        marks = None
+    # No record means this is the first look at the backup, so whatever it has
+    # already passed was passed some other time and is recorded as long ago. With
+    # a record, a milestone missing from it was still ahead when it was written.
+    first_look = not isinstance(marks, dict)
+    if first_look:
         marks = {}
     pct = b.get("pct") or 0.0
     # A tebibyte, because human() renders TB at 1024^4 and the banner sits beside
@@ -1919,10 +1937,10 @@ def milestones(data=None):
     reached = {"pct25": pct >= 25, "pct50": pct >= 50, "pct75": pct >= 75,
                "tb1": b["done"] >= 1099511627776}
     now = int(time.time())
-    changed = False
+    changed = first_look
     for key, _ in _MILESTONES:
         if reached[key] and key not in marks:
-            marks[key] = now
+            marks[key] = 0 if first_look else now
             changed = True
     if changed:
         try:
