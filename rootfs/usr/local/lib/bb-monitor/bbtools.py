@@ -60,7 +60,8 @@ TOOLS = {
         "argv": [BIN + "/bb-health"],
         "label": "bb-health",
         "does": "The check the container's HEALTHCHECK runs: OK, or a corroborated "
-                "HANG, WEDGE or DOWN with diagnostic information.",
+                "HANG, WEDGE or DOWN with diagnostic information, or FROZEN when "
+                "Backblaze has safety-frozen the backup.",
         "timeout": 30,
         "options": {},
         "exit": {0: "healthy", 1: "fault reported"},

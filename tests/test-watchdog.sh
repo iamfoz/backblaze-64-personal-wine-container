@@ -13,6 +13,7 @@ SRC="$HERE/../rootfs/usr/local/bin/bb-watchdog"
 FX="$(mktemp -d)"; trap 'rm -rf "$FX"' EXIT
 mkdir -p "$FX/bin" "$FX/config/bb-api"
 export BB_RECOVERY_LOG="$FX/recovery.log"
+export ENABLE_WATCHDOG=true
 
 # The cooldown counts seconds rather than minutes here, bzserv_up reads a
 # marker the fake wine leaves, and the recovery helper is the real one.
@@ -95,6 +96,84 @@ echo "30000 40960 28000" > "$FX/fds"
 run_watchdog 4
 ok '[ ! -f "$FX/wine.log" ]' "below the threshold nothing is restarted"
 rm -f "$FX/fds"
+
+# 6. A safety freeze is logged once and does not start the cooldown, so a HANG
+# that appears during it is acted on at the next check, not one cooldown later.
+rm -f "$BB_RECOVERY_LOG"
+echo "FROZEN Backblaze has safety-frozen this backup" > "$FX/health"
+( sleep 3; echo "HANG transmit log idle 25m" > "$FX/health" ) &
+WATCHDOG_INTERVAL=1 COOLDOWN_MIN=30 STALL_MIN=1 "$FX/bb-watchdog" > "$FX/out" 2>&1 &
+wd=$!; sleep 6; kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+ok '[ "$(grep -c FROZEN "$FX/out")" -eq 1 ]' "a safety freeze is logged once"
+ok '! grep -q "unrecognised" "$FX/out"' "and is not called unrecognised"
+ok 'grep -q "detected: HANG" "$BB_RECOVERY_LOG"' "a HANG during a freeze is acted on without waiting out a cooldown"
+
+# 7. Leading zeros are decimal. dash reads 010 as octal in arithmetic and exits
+# on 08, which happened at the first fault the watchdog saw.
+zeros() {   # VAR=value ...: one short run on a HANG
+    env WATCHDOG_INTERVAL=1 "$@" "$FX/bb-watchdog" > "$FX/out" 2>&1 &
+    wd=$!; sleep 3; kill -0 "$wd" 2>/dev/null && alive=yes || alive=no
+    kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
+}
+zeros COOLDOWN_MIN=08 STALL_MIN=5
+ok '[ "$alive" = yes ] && grep -q "cooldown 8m" "$FX/out"' "COOLDOWN_MIN=08 is 8, and a fault does not end the watchdog"
+zeros COOLDOWN_MIN=5 STALL_MIN=08
+ok '[ "$alive" = yes ] && grep -q "cooldown 18m" "$FX/out"' "STALL_MIN=08 is 8"
+echo "8 100 0" > "$FX/fds"
+zeros FD_RESTART_PCT=09
+ok '[ "$alive" = yes ]' "FD_RESTART_PCT=09 does not end it either"
+rm -f "$FX/fds"
+zeros COOLDOWN_MIN=000 STALL_MIN=5
+ok 'grep -q "cooldown 15m" "$FX/out"' "COOLDOWN_MIN=000 is 0, which is raised above STALL_MIN"
+zeros WATCHDOG_INTERVAL=0
+ok 'grep -q "checking every 300s" "$FX/out"' "WATCHDOG_INTERVAL=0 falls back to the default"
+
+# 8. The Settings switch, through the service script that starts the watchdog.
+# Its one-minute polls are shortened, and the paths point at the copies here.
+echo "OK" > "$FX/health"
+SW="$FX/config/bb-api/watchdog.json"; ST="$FX/state"
+sed -i.bak "s#/tmp/.bb-watchdog-state#$ST#" "$FX/bb-watchdog"
+sed -e "s#^SWITCH=.*#SWITCH=$SW#" -e "s#^STATE_FILE=.*#STATE_FILE=$ST#" \
+    -e 's#sleep 60#sleep 1#; s#sleep 5$#sleep 1#' \
+    -e "s#/usr/local/bin/bb-watchdog#$FX/bb-watchdog#" \
+    "$HERE/../rootfs/etc/services.d/bb-watchdog/run" > "$FX/run"
+chmod +x "$FX/run"
+up() { grep -l "$FX/[b]b-watchdog" /proc/[0-9]*/cmdline 2>/dev/null | grep -q .; }
+becomes() {   # up|parked: whether the watchdog and the state file get there within ten seconds
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if [ "$1" = up ]; then up && grep -q enabled "$ST" && return 0
+        else ! up && grep -q disabled "$ST" && return 0; fi
+        sleep 1
+    done
+    return 1
+}
+service() {   # value for ENABLE_WATCHDOG
+    ENABLE_WATCHDOG="$1" WATCHDOG_INTERVAL=1 "$FX/run" > "$FX/out" 2>&1 & svc=$!
+}
+stop_service() {
+    kill "$svc" 2>/dev/null; wait "$svc" 2>/dev/null
+    for c in $(grep -l "$FX/[b]b-watchdog" /proc/[0-9]*/cmdline 2>/dev/null); do c="${c#/proc/}"; kill "${c%/cmdline}" 2>/dev/null; done
+}
+if [ -d /proc/self ]; then
+    rm -f "$SW"; service false
+    ok 'becomes parked' "variable off and no switch: parked"
+    echo '{"enabled": true}' > "$SW"
+    ok 'becomes up' "switched on: the watchdog starts"
+    rm -f "$SW"
+    ok 'becomes parked' "back to following the variable, which is off: it stops"
+    echo '{"enabled": true}' > "$SW"
+    ok 'becomes up' "switched on again: it starts again"
+    echo '{"enabled": false}' > "$SW"
+    ok 'becomes parked' "switched off: it stops"
+    echo '{"enabled": true}' > "$SW"
+    ok 'becomes up' "and on once more, without a container restart"
+    stop_service
+    echo '{"enabled": false}' > "$SW"; service true
+    ok 'becomes parked' "variable on and switched off: parked"
+    rm -f "$SW"
+    ok 'becomes up' "back to following the variable, which is on: it starts"
+    stop_service
+fi
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

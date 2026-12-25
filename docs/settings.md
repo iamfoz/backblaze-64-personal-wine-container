@@ -112,7 +112,7 @@ These tune the health check and the watchdog. All take whole numbers, and anythi
 | `LOCK_AGE_MIN` | `245` | Minutes after which a lock file counts as stale even if no new failures are being logged. |
 | `LOCK_FAILS` | `5` | Recent lock failures in the log before the state counts as `WEDGE`. |
 | `LOCK_GRACE_MIN` | `2` | Minutes a backup process must have been running before it's assumed to own the lock. |
-| `WATCHDOG_INTERVAL` | `300` | Seconds between the watchdog's checks. |
+| `WATCHDOG_INTERVAL` | `300` | Seconds between the watchdog's checks. `0` counts as unset. |
 | `FD_RESTART_PCT` | `85` | Restart Backblaze's service when Wine's open files reach this percentage of the limit. |
 | `COOLDOWN_MIN` | `30` | Minutes to wait after a repair before trying another. It's raised if you set it at or below `STALL_MIN`. |
 

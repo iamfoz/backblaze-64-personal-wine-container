@@ -4,8 +4,8 @@
 # Opt-in: it stays dormant unless ENABLE_WATCHDOG=true, because it takes corrective
 # action (deleting a lock file, killing threads) and that should be a deliberate
 # choice rather than something a user discovers after the fact. When dormant it
-# parks instead of exiting, so the supervisor does not treat it as a crashed
-# service and restart it in a loop.
+# parks instead of exiting, because the supervisor does not start this service
+# a second time.
 #
 # This directory alone does not make the service run. The base image's supervisor
 # starts only services reachable from the "default" group, so the empty marker
@@ -32,15 +32,22 @@ wanted() {
     fi
 }
 
-# Parked rather than exited, so the supervisor does not restart it in a loop,
-# and polled every minute so a switch flipped on the page starts it without a
-# container restart. While parked no bb-watchdog process exists at all.
-if ! wanted; then
-    echo disabled > "$STATE_FILE" 2>/dev/null
-    echo "[bb-watchdog] disabled (set ENABLE_WATCHDOG=true, or switch it on in Settings, to enable auto-recovery)"
-    while ! wanted; do sleep 60; done
-    echo "[bb-watchdog] switched on from Settings"
-fi
+# Parked rather than exited, and polled every minute, so a switch flipped on the
+# page starts it without a container restart. While parked no bb-watchdog process exists at all.
+#
+# The watchdog runs as a child and leaves when it is switched off, which brings
+# this back to the parking. With an exec here, a watchdog switched off stayed
+# off until the container restarted.
+while true; do
+    if ! wanted; then
+        echo disabled > "$STATE_FILE" 2>/dev/null
+        echo "[bb-watchdog] disabled (set ENABLE_WATCHDOG=true, or switch it on in Settings, to enable auto-recovery)"
+        while ! wanted; do sleep 60; done
+        echo "[bb-watchdog] switched on from Settings"
+    fi
 
-echo enabled > "$STATE_FILE" 2>/dev/null
-exec /usr/local/bin/bb-watchdog
+    echo enabled > "$STATE_FILE" 2>/dev/null
+    /usr/local/bin/bb-watchdog
+    # One that cannot start at all must not be relaunched without a pause.
+    sleep 5
+done
