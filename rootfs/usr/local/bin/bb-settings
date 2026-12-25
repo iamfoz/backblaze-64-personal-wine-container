@@ -75,7 +75,7 @@ def main():
         doc = json.load(fh)
     try:
         report = bbsettings.import_(doc, passphrase(args, needed="secrets" in doc), sections=args["only"])
-    except ValueError as exc:
+    except (ValueError, OSError) as exc:
         sys.exit("bb-settings: %s" % exc)
     for s in report["applied"]:
         print("applied: " + s)

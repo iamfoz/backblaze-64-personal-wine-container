@@ -48,6 +48,17 @@ LOG_TAIL = 2000
 # ---- salt -----------------------------------------------------------------------
 SALT_LEN = 16
 
+def own_like_config(path):
+    """Give a file the owner /config has. `docker exec` runs this as root, and the
+    web page's service, which is not root, has to read the salt afterwards."""
+    try:
+        st = os.stat(CONFIG)
+        now = os.lstat(path)
+        if (now.st_uid, now.st_gid) != (st.st_uid, st.st_gid):
+            os.lchown(path, st.st_uid, st.st_gid)
+    except OSError:
+        pass        # not root, so it already belongs to this user
+
 def load_salt(regenerate=False):
     """Load the hashing salt, creating it when needed. The scheme depends on the
     salt: a short or empty salt makes every published hash fall to a wordlist, so a stored
@@ -66,6 +77,7 @@ def load_salt(regenerate=False):
                 os.chmod(SALT_FILE, 0o600)
             except OSError:
                 pass
+            own_like_config(SALT_FILE)
             return salt, False
         print("Note: the stored hash salt was invalid (%d bytes) and has been"
               % len(salt))
@@ -80,6 +92,7 @@ def load_salt(regenerate=False):
             os.fsync(fd)
         finally:
             os.close(fd)
+        own_like_config(tmp)
         os.replace(tmp, SALT_FILE)
     finally:
         os.umask(old)
@@ -346,7 +359,16 @@ def main():
             print("Cancelled (no terminal to confirm on).")
             return 1
 
-    salt, created = load_salt(regenerate=regen)
+    try:
+        salt, created = load_salt(regenerate=regen)
+    except OSError as exc:
+        # On stderr, which is what the web page shows for a bundle that failed.
+        # The salt is not replaced: that would break the link with every
+        # earlier bundle to hide a wrong owner.
+        print("bb-report: the hash salt %s could not be used (%s). If it belongs to another"
+              " user, run: docker exec Backblaze64 chown --reference=%s %s"
+              % (SALT_FILE, exc.strerror, CONFIG, SALT_FILE), file=sys.stderr)
+        return 1
     h = hasher(salt)
     epoch = h("bb-report-hash-epoch", 8)   # names the namespace, reveals nothing
 
@@ -397,6 +419,7 @@ def main():
             z.write(os.path.join(tmp, "README.txt"), "README.txt")
             for name, _ in collected:
                 z.write(os.path.join(tmp, name), name)
+        own_like_config(out_path)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

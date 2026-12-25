@@ -114,6 +114,50 @@ s2, created = bb.load_salt()
 ok(s2 == s1 and not created, "valid salt is kept across loads")
 ok(oct(os.stat(bb.SALT_FILE).st_mode & 0o777) == "0o600", "mode re-tightened to 0600 on load")
 
+# --- a root run must not lock the web page out of the salt ----------------------------
+# `docker exec` is root and the web page's service is not. The owner is faked, as
+# the suite may itself run as either.
+import contextlib as _cl, io as _io
+_st = os.stat(_sd)
+class _Other:
+    st_uid, st_gid = _st.st_uid + 1, _st.st_gid + 1
+_config, _stat, _lchown, _chowned = bb.CONFIG, os.stat, os.lchown, []
+bb.CONFIG = "/other-owner"
+os.stat = lambda p, *a, **k: _Other if p == "/other-owner" else _stat(p, *a, **k)
+os.lchown = lambda p, u, g: _chowned.append((os.path.basename(p), u, g))
+try:
+    bb.load_salt()
+    ok((".bb-report-salt", _Other.st_uid, _Other.st_gid) in _chowned,
+       "an existing salt is given back to the owner of /config")
+    del _chowned[:]
+    os.remove(bb.SALT_FILE)
+    bb.load_salt()
+    ok([c[1:] for c in _chowned] == [(_Other.st_uid, _Other.st_gid)] and _chowned[0][0].startswith(".bb-salt-"),
+       "a new salt gets the owner of /config before it is moved into place")
+finally:
+    bb.CONFIG, os.stat, os.lchown = _config, _stat, _lchown
+
+def run_main():
+    """bb.main() with its stderr, or the exception it let out."""
+    err = _io.StringIO()
+    argv, sys.argv = sys.argv, ["bb-report"]
+    try:
+        with _cl.redirect_stderr(err), _cl.redirect_stdout(_io.StringIO()):
+            return bb.main(), err.getvalue()
+    except Exception as exc:
+        return exc, err.getvalue()
+    finally:
+        sys.argv = argv
+
+# A directory in its place cannot be read by root either, unlike a 0000 file.
+_salt_file = bb.SALT_FILE
+bb.SALT_FILE = os.path.join(_sd, "unreadable")
+os.mkdir(bb.SALT_FILE)
+rc, err = run_main()
+bb.SALT_FILE = _salt_file
+ok(rc == 1 and "unreadable" in err and "chown" in err and err.count("\n") == 1,
+   "a salt that cannot be read is one clear line, not a traceback: %r" % (rc,))
+
 # --- the salt must never escape ------------------------------------------------------
 ok(bb.SALT_FILE not in " ".join(n for n, _, _ in bb.build_items()),
    "the salt file is not in the collection list")
@@ -131,9 +175,17 @@ tmp = tempfile.mkdtemp()
 bb.CONFIG = tmp
 bb.SALT_FILE = os.path.join(tmp, ".bb-report-salt")
 bb.OUT_DIR = tmp
-rc = bb.main()
+_lchown, _chowned = os.lchown, []
+bb.CONFIG, _stat = "/other-owner", os.stat
+os.stat = lambda p, *a, **k: _Other if p == "/other-owner" else _stat(p, *a, **k)
+os.lchown = lambda p, u, g: _chowned.append(os.path.basename(p))
+try:
+    rc = bb.main()
+finally:
+    bb.CONFIG, os.stat, os.lchown = tmp, _stat, _lchown
 zips = [f for f in os.listdir(tmp) if f.endswith(".zip")]
 ok(rc == 0 and zips, "a bundle is produced")
+ok(zips and zips[0] in _chowned, "and is given the owner of /config")
 if zips:
     z = zipfile.ZipFile(os.path.join(tmp, zips[0]))
     blob = b"".join(z.read(n) for n in z.namelist())

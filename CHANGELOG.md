@@ -173,6 +173,13 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- Running `bb-report` or `bb-apikey` with `docker exec` no longer stops the web page from working.
+  Those commands run as root and left files in `/config` that only root could open. After that the
+  Tools tab could not make a bundle, and settings, API keys and notifications could not be saved
+  until a restart.
+- If one of those files does belong to the wrong user, the page and the command line now say which
+  file it is and give the command that fixes it. The page used to lose its connection with no
+  message, and the commands printed a Python traceback.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

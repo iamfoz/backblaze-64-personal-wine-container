@@ -4910,7 +4910,17 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, OSError):
             self._json(400, {"error": "bad request body"})
             return
+        try:
+            self._manage_post(path, body)
+        except (ConnectionError, TimeoutError):
+            raise       # the browser went away, so there is no one to answer
+        except OSError as exc:
+            # A store that cannot be written still needs an answer, or the page
+            # sees only a dropped connection.
+            sys.stderr.write("bb-monitor-web: %s failed: %s\n" % (path, exc))
+            self._json(500, {"error": str(exc)})
 
+    def _manage_post(self, path, body):
         if path.startswith("/manage/tools/clear/"):
             # Before the run route, which would otherwise read "clear/<name>" as
             # a tool name and answer 404.

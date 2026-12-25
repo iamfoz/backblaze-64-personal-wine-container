@@ -107,7 +107,10 @@ def main():
     r.set_defaults(func=cmd_revoke)
 
     args = ap.parse_args()
-    return args.func(args)
+    try:
+        return args.func(args)
+    except OSError as exc:
+        sys.exit("bb-apikey: %s" % exc)
 
 
 if __name__ == "__main__":
