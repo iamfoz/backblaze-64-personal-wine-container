@@ -17,7 +17,7 @@ Imported by path rather than installed as a package, since both callers live in
     sys.path.insert(0, "/usr/local/lib/bb-monitor")
     import bbdata
 """
-import calendar, html, ipaddress, json, os, re, socket, struct, time
+import calendar, html, ipaddress, itertools, json, os, re, socket, struct, time
 from collections import deque
 
 # ---- config (identical to bb-monitor) ------------------------------------
@@ -75,13 +75,18 @@ def _touch(d, key, value, limit=_SEEN_MAX):
 _inflight = {}
 # Pushes that ended but whose completion line had not landed by the poll that
 # found them gone, kept for a few more polls:
-# (name, size, part, thread, seen, uploads running, tries)
+# (path, size, part, thread, seen, uploads running, tries)
 _pending = []
 PENDING_POLLS = 5
 _recent = []
+_recent_id = itertools.count(1)   # numbers the rows, since a name and a time can repeat
+# How long after a multi-part file's last push another one for the same path
+# still belongs to it: see gather().
+TRAILING_PUSH = 600
 _last_named = [None]        # last whole file the client named
 _sess = 0
 _rate_ema = 0.0
+_rate_polls = 0             # readings in _rate_ema so far: see gather()
 # Throughput history for the ETA: (bytes, seconds) per completed transfer,
 # meaning a whole file, or a whole multi-part file once all its parts are in. Weighting by bytes/duration over the last several completions
 # is far steadier than the live 2s network-counter sample.
@@ -91,7 +96,13 @@ _rate_ema = 0.0
 # side by side in one minute came to six minutes, and the ETA to six times the
 # truth.
 _completed_hist = deque(maxlen=10)
-# A multi-part file's share so far, by name, added up from poll to poll. The log
+# When the uploading behind those transfers was last seen to go on, and how long
+# after that an estimate still counts. An hour is longer than the gaps of a
+# working backup (a scan between passes, a restart, a short pause), and too short
+# to move a date that is only given to the day.
+_last_moved = 0.0
+ETA_STALE = 3600
+# A multi-part file's share so far, by path, added up from poll to poll. The log
 # has only the time each part ended, and between two parts a file can wait
 # through hours of quiet, which are not time spent uploading.
 _upload_secs = {}
@@ -387,39 +398,59 @@ def measured_perf():
 # its index, its byte offset, its size and its SHA-1. That SHA-1 is also field 8 of
 # the bz_done line carried in each thread's instruction, so a transfer in flight can
 # be matched to the exact chunk it is carrying.
-_chunk_cache = {"file": None, "map": {}, "total": 0}
-_chunk_seen = {}          # file name -> {index: "sent"|"inflight"}
+_chunk_cache = {"file": None, "key": None, "read": {}, "map": {}, "total": 0}
+_chunk_seen = {}          # file path -> {index: "sent"|"inflight"}
 
 
-def _chunk_seen_for(name):
+def _chunk_seen_for(path):
     """The chunk map for one file, created if new and kept as the newest entry
     so the bound on _chunk_seen drops files nobody is uploading any more."""
-    return _touch(_chunk_seen, name, _chunk_seen.get(name) or {}, _CHUNK_FILES_MAX)
+    return _touch(_chunk_seen, path, _chunk_seen.get(path) or {}, _CHUNK_FILES_MAX)
 
 
 def _chunk_map():
-    """{sha1: (index, offset, size)} plus the file it belongs to."""
+    """The Windows path of the file, {sha1: (index, offset, size)} and the chunk
+    count.
+
+    Read again when the descriptors change. They are separate files, so a map kept
+    from the first sight of the name could hold only those written by then, and
+    two files can share a name. A large file has thousands of
+    descriptors and /config can be a slow share, so only the first and the last
+    are looked at for a rewrite, and one already read is not read again.
+    """
     cur = read(LFDIR + "/currentlargefile.xml")
     m = re.search(r'bzfname="([^"]*)"', cur)
-    name = unesc(m.group(1)).split("\\")[-1] if m else None
-    if not name:
+    path = unesc(m.group(1)) if m else None
+    if not path:
         return None, {}, 0
-    if _chunk_cache["file"] == name:
-        return name, _chunk_cache["map"], _chunk_cache["total"]
-    out = {}
     try:
-        names = [f for f in os.listdir(LFDIR) if f.startswith("onechunk_seq")]
+        names = sorted(f for f in os.listdir(LFDIR) if f.startswith("onechunk_seq"))
     except OSError:
         names = []
+    stamps = [_mtime(os.path.join(LFDIR, f)) for f in names[:1] + names[-1:]]
+    key = (len(names), stamps)
+    same = _chunk_cache["file"] == path
+    if same and _chunk_cache["key"] == key:
+        return path, _chunk_cache["map"], _chunk_cache["total"]
+    # The same file with the same first descriptor is one still being described.
+    old = _chunk_cache["key"]
+    grown = same and old[0] and old[0] < len(names) and old[1][0] == stamps[0]
+    done = _chunk_cache["read"] if grown else {}
     for f in names:
+        if f in done:
+            continue
         c = read(os.path.join(LFDIR, f))
         mm = re.search(r'chunkSeqNum="(\w+)"[^>]*?startByteOffsetInOrigFile="(\d+)"'
                        r'[^>]*?numBytesInMyChunk="(\d+)"[^>]*?sha1ofMyChunkInOrigFile="(\w+)"', c)
         if mm:
-            out[mm.group(4)] = (int(mm.group(1), 16), int(mm.group(2)), int(mm.group(3)))
-    _chunk_cache.update({"file": name, "map": out, "total": len(out)})
-    _chunk_seen.pop(name, None)
-    return name, out, len(out)
+            done[f] = (mm.group(4), (int(mm.group(1), 16), int(mm.group(2)), int(mm.group(3))))
+    out = dict(done.values())
+    # What was seen of the file's chunks stands while they are the same chunks.
+    # Another file, or this one sent again after a change, starts afresh.
+    if not same or not _chunk_cache["map"].keys() <= out.keys():
+        _chunk_seen.pop(path, None)
+    _chunk_cache.update({"file": path, "key": key, "read": done, "map": out, "total": len(out)})
+    return path, out, len(out)
 
 
 _SCANFAIL = re.compile(r"FindFirstFile_C failed, dirPat=(.*?)\\\*, GetLastError=(\d+)")
@@ -617,8 +648,14 @@ def lost_lock(text=None):
     that point, or 0 below LOST_LOCK_MIN. A pass that loses the lock aborts
     before it records its bz_done file. One that records it has cleared the
     step every loss happens at, so losses earlier in the log are history and
-    the warning must go once a pass succeeds, not at the next log rotation."""
-    t = text if text is not None else tail_log(4000)
+    the warning must go once a pass succeeds, not at the next log rotation.
+    A new day's log starts with no passes in it, so until one gets past that
+    point the losses at the end of the log before still count."""
+    t = text
+    if t is None:
+        t = tail_log(4000)
+        if PASSED_LOCK_POINT not in t:
+            t = _log_before() + t
     since = t.rfind(PASSED_LOCK_POINT)
     n = t.count("Lost four hour lock", since if since >= 0 else 0)
     return n if n >= LOST_LOCK_MIN else 0
@@ -810,6 +847,24 @@ def upload_history(days=7):
 
 
 # ---- the completion moment ----------------------------------------------
+def _write_whole(path, text):
+    """Replace a small file in one step, True on success. Opening it for writing
+    empties it first, so a full disk or a kill at that moment would lose a year
+    of history. The process id keeps the two monitors off each other's copy."""
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+        return True
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return False
+
+
 DONE_MARK = "/config/.bb-first-backup-done"
 DONE_WAITING = "waiting"      # the mark's content while the first backup is still going
 CELEBRATE_DAYS = 7
@@ -865,11 +920,8 @@ def completion(data=None):
         return None
     days = int((time.time() - int(t) / 1000.0) / 86400.0)
     now = int(time.time()) if waiting else 0
-    try:
-        with open(DONE_MARK, "w", encoding="utf-8") as fh:
-            fh.write("done_at=%d days=%d bytes=%d\n"
-                     % (now, days, b.get("total") or 0))
-    except OSError:
+    if not _write_whole(DONE_MARK, "done_at=%d days=%d bytes=%d\n"
+                        % (now, days, b.get("total") or 0)):
         return None
     if not waiting:
         return None
@@ -943,7 +995,9 @@ def backing_up_since():
 ETA_MAX = 100 * 365 * 86400
 ETA_MIN_SAMPLES = 3       # see _eta_trend
 
-ETA_HIST = "/config/.bb-eta-history"
+# {day: [when it was recorded, seconds left]}. Not .bb-eta-history, which held the
+# seconds alone and which an older image still reads.
+ETA_HIST = "/config/.bb-finish-history"
 ETA_STEADY = 0.02         # the steady band: see _eta_trend
 
 
@@ -953,6 +1007,9 @@ def _eta_trend(backup):
     One sample per day is recorded, because the question this answers is "is it
     better than yesterday", and an estimate compared with itself an hour ago
     only measures the jitter of the moving average it came from.
+
+    The finish times are compared, not the time left: on a backup that is
+    exactly on schedule, a day later there is a day less left.
     """
     if not backup or not backup.get("eta_seconds"):
         return None
@@ -963,6 +1020,7 @@ def _eta_trend(backup):
     if backup.get("eta_samples", 0) < ETA_MIN_SAMPLES:
         return None
     eta = backup["eta_seconds"]
+    now = time.time()
     today = time.strftime("%Y%m%d")
     try:
         hist = json.loads(read(ETA_HIST) or "{}")
@@ -971,21 +1029,18 @@ def _eta_trend(backup):
     except ValueError:
         hist = {}
     if hist.get(today) is None:
-        hist[today] = eta
+        hist[today] = [int(now), int(eta)]
         for day in sorted(hist)[:-14]:      # keep a fortnight
             del hist[day]
-        try:
-            with open(ETA_HIST, "w", encoding="utf-8") as fh:
-                json.dump(hist, fh)
-        except OSError:
-            pass
+        _write_whole(ETA_HIST, json.dumps(hist))
     prev_days = [d for d in sorted(hist) if d < today]
     if not prev_days:
         return None
-    prev = hist[prev_days[-1]]
-    if not prev:
+    try:
+        at, prev = hist[prev_days[-1]]
+        delta = int((now + eta) - (at + prev))
+    except (TypeError, ValueError):
         return None
-    delta = eta - prev
     # Steady means within two percent or within a day, whichever is larger: a
     # sub-day wobble on a short ETA is sampling noise, and on a six-month one
     # even two percent is several days, which is news.
@@ -1212,7 +1267,7 @@ def _part_size(fields, live):
     return live
 
 
-def _parts_progress(name, fsize, part):
+def _parts_progress(path, fsize, part):
     """(done, total) for a file Backblaze has split, or None for a single part.
 
     done comes from the completed-parts bundle already tracked for the file, so a
@@ -1222,7 +1277,7 @@ def _parts_progress(name, fsize, part):
         return None
     total = max(1, -(-fsize // part))
     for r in _recent:
-        if r.get("chunked") and r["name"] == name and r["done"] < r["total"]:
+        if r.get("chunked") and r["path"] == path and r["done"] < r["total"]:
             return (min(r["done"], total), total)
     return (0, total)
 
@@ -1359,17 +1414,39 @@ def scan_procs():
     return thr, sorted(xmls), has_fl, has_bt
 
 
+LOG_TAIL = 262144         # bytes read from the end of a transmit log
+
+
+def _transmit_logs():
+    """The transmit logs, newest first."""
+    return sorted((os.path.join(LOGDIR, f) for f in os.listdir(LOGDIR) if f.endswith(".log")),
+                  key=os.path.getmtime, reverse=True)
+
+
+def _tail_of(p):
+    with open(p, "rb") as fh:
+        fh.seek(0, 2)
+        fh.seek(max(0, fh.tell() - LOG_TAIL))
+        return fh.read().decode("utf-8", "replace")
+
+
 def tail_log(n=800):
     try:
-        fs = [os.path.join(LOGDIR, f) for f in os.listdir(LOGDIR) if f.endswith(".log")]
-        if not fs:
+        fs = _transmit_logs()
+        return "\n".join(_tail_of(fs[0]).splitlines()[-n:]) if fs else ""
+    except OSError:
+        return ""
+
+
+def _log_before():
+    """The end of the transmit log before the newest one, or "" when the newest is
+    too long for its tail to hold all of it: what the tail lacks may then be
+    further up the same log."""
+    try:
+        fs = _transmit_logs()
+        if len(fs) < 2 or os.path.getsize(fs[0]) > LOG_TAIL:
             return ""
-        p = max(fs, key=os.path.getmtime)
-        with open(p, "rb") as fh:
-            fh.seek(0, 2)
-            sz = fh.tell()
-            fh.seek(max(0, sz - 262144))
-            return "\n".join(fh.read().decode("utf-8", "replace").splitlines()[-n:])
+        return _tail_of(fs[1]) + "\n"
     except OSError:
         return ""
 
@@ -1537,35 +1614,6 @@ def gather(prev):
     o["_tx"] = (now, ts) if now > 0 else prev
     o["sess"] = _sess
 
-    # ETA rate: weighted average of (bytes / duration) over the last several
-    # *completed* transfers, not the raw 2s network-counter sample. Individual
-    # completions are measured data points, so this only moves when a new
-    # file finishes, without the jitter of bursty in-flight sampling. A live
-    # EMA is kept only as a fallback for the first minute or so, before any
-    # completions have landed.
-    global _rate_ema
-    if prev is not None:
-        _rate_ema = 0.15 * o["rate"] + 0.85 * _rate_ema
-    if o.get("backup"):
-        remaining = max(0, o["backup"]["total"] - o["backup"]["done"])
-        o["backup"]["remaining"] = remaining
-        hist_bytes = sum(b for b, s in _completed_hist)
-        hist_secs = sum(s for b, s in _completed_hist)
-        rate_bps = (hist_bytes / hist_secs) if hist_secs > 0 else (_rate_ema * 1048576)
-        if remaining == 0:
-            o["backup"]["eta_seconds"] = 0
-        elif rate_bps > 1e-6:
-            eta = remaining / rate_bps
-            # A backup starts on the small files, and a handful of those gives a
-            # per-byte rate low enough to extrapolate into the millennia: one
-            # observed run read "4259966d", about 11,600 years. A slow uplink
-            # can take years, so the ceiling is generous, but past it the
-            # number is arithmetic, not an estimate, so nothing is shown.
-            o["backup"]["eta_seconds"] = eta if eta <= ETA_MAX else None
-        else:
-            o["backup"]["eta_seconds"] = None
-        o["backup"]["eta_samples"] = len(_completed_hist)
-
     blob = tail_log()
     comps = [l for l in blob.splitlines() if "Leaving bztrans_thread_push" in l]
     times = [_secs(m.group(1)) for l in comps for m in [re.search(r'(\d\d:\d\d:\d\d)', l)] if m]
@@ -1584,6 +1632,53 @@ def gather(prev):
         if age <= 60:
             nchunks += 1
     o["chunks"] = nchunks
+
+    # ETA rate: weighted average of (bytes / duration) over the last several
+    # *completed* transfers, not the raw 2s network-counter sample. Individual
+    # completions are measured data points, so this only moves when a new
+    # file finishes, without the jitter of bursty in-flight sampling. A live
+    # EMA is kept only as a fallback for the first minute or so, before any
+    # completions have landed. It starts from nothing, so it is divided by the
+    # weight its readings carry so far: undivided, the first put the ETA at more
+    # than six times the truth. One reading is a burst or a gap, so the ETA waits
+    # for five.
+    global _rate_ema, _rate_polls, _last_moved
+    if prev is not None:
+        _rate_ema = 0.15 * o["rate"] + 0.85 * _rate_ema
+        _rate_polls += 1
+    live_bps = _rate_ema / (1 - 0.85 ** _rate_polls) * 1048576 if _rate_polls >= 5 else 0.0
+    if o.get("backup"):
+        remaining = max(0, o["backup"]["total"] - o["backup"]["done"])
+        o["backup"]["remaining"] = remaining
+        hist_bytes = sum(b for b, s in _completed_hist)
+        hist_secs = sum(s for b, s in _completed_hist)
+        rate_bps = (hist_bytes / hist_secs) if hist_secs > 0 else live_bps
+        # Those transfers say nothing about a backup that has since stopped: the
+        # date they give slides a day a day and still looks sure of itself. A
+        # large file on a slow line can go hours between completions, so bytes
+        # still leaving count as well, at a tenth of the rate or more, which
+        # leaves out the monitor's own page.
+        if hist_secs > 0:
+            if live_bps >= rate_bps * 0.1:
+                _last_moved = ts
+            # Small files never show as a completed transfer here, only as pushes in
+            # the log. While those land the backup is moving, at the live rate.
+            if ts - _last_moved > ETA_STALE:
+                rate_bps = live_bps if nchunks else 0.0
+        if remaining == 0:
+            o["backup"]["eta_seconds"] = 0
+        elif rate_bps > 1e-6:
+            eta = remaining / rate_bps
+            # A backup starts on the small files, and a handful of those gives a
+            # per-byte rate low enough to extrapolate into the millennia: one
+            # observed run read "4259966d", about 11,600 years. A slow uplink
+            # can take years, so the ceiling is generous, but past it the
+            # number is arithmetic, not an estimate, so nothing is shown.
+            o["backup"]["eta_seconds"] = eta if eta <= ETA_MAX else None
+        else:
+            o["backup"]["eta_seconds"] = None
+        o["backup"]["eta_samples"] = len(_completed_hist)
+
     sb = ss = 0
     for l in comps[-20:]:
         m = re.search(r'elapsedSec=(\d+).*?numBytes=(\d+) bytes', l)
@@ -1616,7 +1711,8 @@ def gather(prev):
 
     files = []
     cur = {}
-    cname, cmap, ctotal = _chunk_map()
+    cpath, cmap, ctotal = _chunk_map()
+    cname = cpath.split("\\")[-1] if cpath else None
     inflight_now = set()
     for x in xmls:
         xml = read(os.path.join(TDIR, x))
@@ -1653,14 +1749,14 @@ def gather(prev):
         pct = min(99.0, max(0.0, el * ptbps / part * 100)) if part > 0 else 0
         sha = fields[8] if len(fields) > 8 else ""
         if sha and sha in cmap:
-            seen = _chunk_seen_for(cname)
+            seen = _chunk_seen_for(cpath)
             seen[cmap[sha][0]] = "inflight"
             inflight_now.add(cmap[sha][0])
-        files.append((name, part, fsize, pct, _parts_progress(name, fsize, part)))
+        files.append((name, part, fsize, pct, _parts_progress(win, fsize, part)))
         # The thread file is named for its slot (bzt_003_bzt.xml) and rewritten
         # for every push on it, so the slot name says which thread, not which
         # push. The start stamp and the chunk hash together do.
-        cur[x] = (name, fsize, part, thr, newest_line(thr), mg.group(1) + ":" + sha)
+        cur[x] = (win, fsize, part, thr, newest_line(thr), mg.group(1) + ":" + sha)
     act = activity()
     # A small file completes before a poll can find a thread that carries it.
     # These files never enter the in-flight table. They also never reach
@@ -1676,7 +1772,7 @@ def gather(prev):
         last_named = _last_named[0]
         if last_named and last_named != act["file"] \
                 and not any(r["name"] == last_named for r in _recent):
-            _recent.append({"chunked": False, "small": True, "name": last_named, "thr": 0,
+            _recent.append({"id": next(_recent_id), "chunked": False, "small": True, "name": last_named, "thr": 0,
                             "t": time.strftime("%H:%M:%S"), "bytes": 0,
                             "secs": 0, "kbit": 0, "dedup": False})
         _last_named[0] = act["file"]
@@ -1690,7 +1786,7 @@ def gather(prev):
     # client naming it.
     live = bool(inflight_now) or bool(act and act.get("file") == cname)
     if cname and live:
-        seen = _chunk_seen_for(cname)
+        seen = _chunk_seen_for(cpath)
         for idx, st in list(seen.items()):
             if st == "inflight" and idx not in inflight_now:
                 seen[idx] = "sent"
@@ -1766,20 +1862,22 @@ def gather(prev):
     running = len(_inflight)
     share = max(0.0, ts - _polled) / running if running else 0.0
     _polled = ts
-    for xb, (nm, fs, part, thr, seen, ident) in _inflight.items():
+    for xb, (path, fs, part, thr, seen, ident) in _inflight.items():
         if part > 0 and fs > part * 1.5:
-            _touch(_upload_secs, nm, _upload_secs.get(nm, 0.0) + share)
+            _touch(_upload_secs, path, _upload_secs.get(path, 0.0) + share)
         if xb in cur and cur[xb][5] == ident:
             continue
-        ended.append((nm, fs, part, thr, seen, running, 0))
-    for nm, fs, part, thr, seen, running, tries in ended:
+        ended.append((path, fs, part, thr, seen, running, 0))
+    for path, fs, part, thr, seen, running, tries in ended:
         lines = lines_after(thr, seen)
         if not lines:
             # Gone from the process table before its line reached the log.
             # Look again next poll rather than lose the part.
             if tries < PENDING_POLLS and len(_pending) < 50:
-                _pending.append((nm, fs, part, thr, seen, running, tries + 1))
+                _pending.append((path, fs, part, thr, seen, running, tries + 1))
             continue
+        _last_moved = ts
+        nm = path.split("\\")[-1]
         chunked = part > 0 and fs > part * 1.5
         # A single-part file gets its newest line: an unseen push before it on
         # the same thread was some other file, whose name nobody has. The parts
@@ -1798,18 +1896,25 @@ def gather(prev):
             mk = re.search(r'kBitsPerSec=(\d+)', line)
             kb = int(mk.group(1)) if mk else 0
             if not chunked:
-                _recent.append({"chunked": False, "name": nm, "thr": thr, "t": tstr_local,
+                _recent.append({"id": next(_recent_id), "chunked": False, "name": nm, "thr": thr, "t": tstr_local,
                                  "bytes": fs or nb, "secs": el, "kbit": kb})
                 if el > 0 and (fs or nb) > 0:
                     _completed_hist.append((fs or nb, el / running))
                 continue
-            b = next((r for r in _recent if r["chunked"] and r["name"] == nm and r["done"] < r["total"]), None)
+            # By path: files in different folders often share a name.
+            mine = [r for r in _recent if r["chunked"] and r["path"] == path]
+            b = next((r for r in mine if r["done"] < r["total"]), None)
             if b is None:
                 # Every multi-part file produces one push beyond its part count,
                 # consistently, across every sample looked at. Once a file's bundle
                 # is full that trailing push is that file finishing, not a fresh
-                # upload, so it is dropped rather than opening a second row.
-                if any(r["chunked"] and r["name"] == nm for r in _recent):
+                # upload, so it is dropped rather than opening a second row. Parts
+                # the client had to send again come the same way, so there can be
+                # more than one. A push that began well after the last of them is
+                # the file being sent again after a change.
+                if mine and ts - el - mine[-1]["seen"] <= TRAILING_PUSH:
+                    mine[-1]["seen"] = ts
+                    _upload_secs.pop(path, None)
                     continue
                 if part < _MIN_PART:
                     # A part size this small cannot be the configured one, and a
@@ -1820,8 +1925,8 @@ def gather(prev):
                 # The client's chunk map is the exact count while the file
                 # is the one being worked on, and the size divided by the part size
                 # stands in when it is not.
-                total = ctotal if (cname == nm and ctotal) else max(1, -(-fs // part))
-                b = {"chunked": True, "name": nm, "done": 0, "total": total,
+                total = ctotal if (cpath == path and ctotal) else max(1, -(-fs // part))
+                b = {"id": next(_recent_id), "chunked": True, "name": nm, "path": path, "done": 0, "total": total,
                      "bytes": 0, "first": end - el, "last": end}
                 _recent.append(b)
             # The log's times are times of day, so past midnight UTC they start
@@ -1829,7 +1934,10 @@ def gather(prev):
             # midnight seemed to have taken all of one.
             while b["last"] - end > 43200:
                 end += 86400
+            if cpath == path and ctotal > b["total"]:
+                b["total"] = ctotal          # the client was still listing its chunks
             b["done"] += 1
+            b["seen"] = ts
             b["bytes"] += nb
             b["t"] = tstr_local
             b["first"] = min(b["first"], end - el)
@@ -1837,7 +1945,7 @@ def gather(prev):
             _recent.remove(b)
             _recent.append(b)
             if b["done"] >= b["total"]:      # whole multi-part file now finished
-                spent = _upload_secs.pop(nm, 0.0)
+                spent = _upload_secs.pop(path, 0.0)
                 if spent > 0 and b["bytes"] > 0:
                     _completed_hist.append((b["bytes"], spent))
     del _recent[:-10]
@@ -1925,11 +2033,7 @@ def milestones(data=None):
             marks[key] = 0 if first_look else now
             changed = True
     if changed:
-        try:
-            with open(MILESTONES_MARK, "w", encoding="utf-8") as fh:
-                json.dump(marks, fh)
-        except OSError:
-            pass
+        _write_whole(MILESTONES_MARK, json.dumps(marks))
     fresh = [{"key": k, "label": lbl, "at": marks[k]}
              for k, lbl in _MILESTONES
              if k in marks and now - marks[k] <= MILESTONE_FRESH]
@@ -1961,11 +2065,7 @@ def progress_history(record=True, data=None):
                 hist[today] = round(b["pct"], 2)
                 for day in sorted(hist)[:-PROGRESS_KEEP]:
                     del hist[day]
-                try:
-                    with open(PROGRESS_HIST, "w", encoding="utf-8") as fh:
-                        json.dump(hist, fh)
-                except OSError:
-                    pass
+                _write_whole(PROGRESS_HIST, json.dumps(hist))
     if not hist:
         return None
     return [{"day": d, "pct": hist[d]} for d in sorted(hist)]

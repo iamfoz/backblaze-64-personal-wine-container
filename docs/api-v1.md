@@ -445,7 +445,7 @@ Overall progress. `null` before the client has reported totals.
 | `done_bytes` / `total_bytes` | int | Uploaded, and selected for backup. |
 | `pct` | number | Percentage complete. |
 | `done_files` / `total_files` / `remaining_files` | int, null | File counts. |
-| `eta_seconds` | int, null | Estimate, weighted by completed transfers. |
+| `eta_seconds` | int, null | Estimate, weighted by completed transfers. `null` until there is something to base one on, and once nothing has been uploaded for an hour. |
 | `eta_date` | string, null | The same estimate as a calendar date, e.g. `17 Feb 2027`. The resolution is one day, because an estimate from a moving average is not accurate to the hour. |
 | `eta_samples` | int | How many completed transfers the estimate rests on. A low number means a rough estimate. |
 
@@ -571,14 +571,14 @@ the parts account for the whole.
 
 ### `eta_trend`
 
-Whether the estimate moved since yesterday, or `null` when there is no estimate or no
+Whether the estimated finish moved since yesterday, or `null` when there is no estimate or no
 history yet. The container keeps one sample per day, because an estimate compared with
 itself an hour ago only measures the jitter of the moving average it came from.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `direction` | string | `improving`, `worsening`, or `steady` (within two percent or one day, whichever is larger). |
-| `delta_seconds` | int | Signed change since the previous recorded day. Negative is better. |
+| `delta_seconds` | int | Signed change in the estimated finish time since the previous recorded day. Negative is better. |
 
 ### `upload_history`
 
@@ -621,6 +621,7 @@ repeat it. A backup that had already finished when the container first saw it st
 
 | Field | Type | Meaning |
 |---|---|---|
+| `id` | int | Identifies this row until the container restarts. A multi-part file keeps its `id` as its parts land. |
 | `name` | string | File name. |
 | `time` | string | Local time of completion. |
 | `chunked` | bool | Whether it was multi-part. |

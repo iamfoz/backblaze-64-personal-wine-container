@@ -682,6 +682,287 @@ bbdata._completed_hist.clear()
 for _n, _v in _saved.items():
     setattr(bbdata, _n, _v)
 
+# Two files in different folders often share a name (backup.zip, disk.img). The
+# second was taken for the end of the first and never listed or timed. The rows
+# are fed one part a poll on one thread, with the client's chunk list beside them.
+_LF = os.path.join(FIX, "largefile")
+_lf_before, bbdata.LFDIR = bbdata.LFDIR, _LF
+_real_read = bbdata.read
+
+
+def _name_large(path, parts, tag, stamp):
+    """The client's record of the large file in hand: its name, and one
+    descriptor a chunk."""
+    os.makedirs(_LF, exist_ok=True)
+    with open(_LF + "/currentlargefile.xml", "w", encoding="utf-8") as fh:
+        fh.write('<x bzfname="%s"/>' % path)
+    for i in range(parts):
+        f = _LF + "/onechunk_seq%05x.dat" % i
+        with open(f, "w", encoding="utf-8") as fh:
+            fh.write('<c chunkSeqNum="%x" startByteOffsetInOrigFile="%d" numBytesInMyChunk="%d" '
+                     'sha1ofMyChunkInOrigFile="%s%d"/>' % (i, i * _PART, _PART, tag, i))
+        os.utime(f, (stamp, stamp))
+
+
+def _clear_large():
+    shutil.rmtree(_LF, ignore_errors=True)
+
+
+_clock = [NOON]
+_log = []
+_backup = {"total": 2 * 10 ** 12, "done": 10 ** 12, "pct": 50.0}
+
+
+def _gather(slot=None, after=2, prev=None, size=4 * _PART, tx=0, field12=_PART, live=_PART):
+    """One poll `after` seconds on. `slot` is (path, chunk hash) for the push a
+    thread carries, `tx` the bytes sent since `prev`."""
+    _clock[0] += after
+    xml = ""
+    if slot:
+        line = "\t".join(["v"] * 8 + [slot[1], "0", "0", "0", str(field12), slot[0]]) + "\n"
+        xml = ('<bzt numBytes_to_send_in_shm="%d" gmt_started="20260909120000" which_thread="3" '
+               'hex_encoded_bz_done_line="%s"/>' % (live, line.encode().hex()))
+    fakes = {"scan_procs": lambda: (1, ["bzt_003_bzt.xml"], False, True) if slot else (0, [], False, True),
+             "read": lambda path: xml if path.endswith("_bzt.xml") else
+                     (_real_read(path) if path.startswith(FIX) else ""),
+             "tail_log": lambda n=800: "\n".join(_log) + "\n",
+             "client_state": lambda: (None, None), "activity": lambda: None,
+             "mem_info": lambda t: {}, "memory_by_process": lambda limit=5: [],
+             "backup_totals": lambda *a, **k: dict(_backup), "_tx": lambda: 10 ** 9 + tx,
+             "time": _PinnedClock(_clock[0])}
+    fakes.update({n: (lambda *a, **k: None) for n in _AFTER_ETA})
+    kept = {n: getattr(bbdata, n) for n in fakes}
+    for n, v in fakes.items():
+        setattr(bbdata, n, v)
+    os.path.getsize = lambda path: size if "/dosdevices/" in path else _getsize(path)
+    try:
+        return bbdata.gather(prev)
+    finally:
+        os.path.getsize = _getsize
+        for n, v in kept.items():
+            setattr(bbdata, n, v)
+
+
+def _fresh():
+    bbdata._inflight = {}
+    del bbdata._recent[:], bbdata._pending[:], _log[:]
+    bbdata._completed_hist.clear()
+    bbdata._upload_secs.clear()
+    bbdata._chunk_seen.clear()
+    bbdata._chunk_cache.update({"file": None, "map": {}, "total": 0})
+    bbdata._rate_ema, bbdata._rate_polls = 0.0, 0
+
+
+def _send(path, pushes, tag="s", size=4 * _PART):
+    """Send a file's parts one after another. Returns the last poll's reading."""
+    got = None
+    for i in range(pushes):
+        _gather((path, "%s%d" % (tag, i)), size=size)
+        _log.append("%s - Leaving bztrans_thread_push - very successful first_attempt, "
+                    "which_threadStr=03 elapsedSec=2, numBytes=%d bytes (10 MBytes), kBitsPerSec=10000"
+                    % (time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(_clock[0] + 2)), _PART))
+        got = _gather(size=size)
+    return got
+
+
+def _bundles():
+    return [(r["done"], r["total"]) for r in bbdata._recent if r["chunked"]]
+
+
+try:
+    _clear_large()
+    _fresh()
+    _send("D:\\vm1\\disk.img", 5)                  # four parts and the push that follows them
+    ok(_bundles() == [(4, 4)] and len(bbdata._completed_hist) == 1,
+       "the push after a file's last part opens no second row: %r" % _bundles())
+    _send("D:\\vm2\\disk.img", 5)
+    ok(_bundles() == [(4, 4), (4, 4)] and len(bbdata._completed_hist) == 2,
+       "a second file of the same name gets its own row and counts towards the ETA: %r" % _bundles())
+    _send("D:\\vm2\\disk.img", 2)
+    ok(_bundles() == [(4, 4), (4, 4)], "nor do parts sent again right after: %r" % _bundles())
+    _gather(after=3600)
+    _send("D:\\vm2\\disk.img", 5)
+    ok(_bundles() == [(4, 4)] * 3 and len(bbdata._completed_hist) == 3,
+       "the same file sent again an hour later is a new row: %r" % _bundles())
+
+    # The chunk list was read once, when the file's name appeared. The client
+    # writes it one descriptor at a time, so the count could stick at the first
+    # few, and a second file of the same name was drawn with the first one's.
+    _fresh()
+    _clear_large()
+    _name_large("D:\\vm1\\disk.img", 3, "a", 1000)
+    _gather()
+    _gather(("D:\\vm1\\disk.img", "a0"))
+    _name_large("D:\\vm1\\disk.img", 6, "a", 1000)
+    _got = _gather(("D:\\vm1\\disk.img", "a1"))["chunkmap"]
+    ok(_got["total"] == 6 and _got["sent"] == [0] and _got["inflight"] == [1],
+       "chunks listed after the first look are counted, and what was sent stands: %r" % _got)
+    _send("D:\\vm1\\disk.img", 5, tag="a", size=6 * _PART)
+    ok(_bundles() and _bundles()[-1][1] == 6, "and the row shows the full part count: %r" % _bundles())
+    _name_large("D:\\vm1\\disk.img", 6, "b", 2000)
+    _got = _gather(("D:\\vm1\\disk.img", "b0"))["chunkmap"]
+    ok(_got is not None and _got["sent"] == [] and _got["inflight"] == [0],
+       "the same file changed and sent again starts with no chunks sent: %r" % _got)
+    _clear_large()
+    _name_large("E:\\vm2\\disk.img", 5, "c", 2000)
+    _got = _gather(("E:\\vm2\\disk.img", "c0"))["chunkmap"]
+    ok(_got is not None and _got["total"] == 5 and _got["sent"] == [] and _got["file"] == "disk.img",
+       "another file of the same name gets its own chunk list: %r" % _got)
+    _clear_large()
+
+    # The ETA went on for days from the last transfers after uploading stopped.
+    _fresh()
+    _eta = lambda got: got["backup"]["eta_seconds"]
+    ok(_eta(_send("D:\\film.mkv", 5) and _gather()) is not None, "a finished transfer gives an ETA")
+    ok(_eta(_gather(after=1800)) is not None, "half an hour of quiet does not take it away")
+    ok(_eta(_gather(after=1900)) is None, "over an hour of it does")
+    ok(_eta(_gather(after=3 * 86400)) is None, "and it stays away while nothing is sent")
+    _send("D:\\next.mkv", 1)
+    ok(_eta(_gather()) is not None, "the next part to land brings it back")
+    # A long run of small files after large ones. No small push is seen as a
+    # transfer, only in the log, and hours of them read as nothing being sent.
+    _kept_log = list(_log)
+    _prev, _before = None, bbdata._last_moved
+    for _i in range(100):
+        _log[:] = [time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(_clock[0] + 60))
+                   + " - Leaving bztrans_thread_push - very successful"]
+        _got = _gather(after=60, prev=_prev, tx=_i * 60 * _MB // 20)
+        _prev = _got["_tx"]
+    ok(bbdata._last_moved == _before and _eta(_got) is not None, "hours of small files keep an ETA, at the rate they go")
+    _log[:] = _kept_log
+    # A big file on a slow line can take hours between completions.
+    _prev = None
+    for _i in range(300):
+        _got = _gather(after=60, prev=_prev, tx=_i * 60 * 4 * _MB)
+        _prev = _got["_tx"]
+    ok(_eta(_got) is not None, "bytes still going out keep it, with nothing finished for five hours")
+    for _i in range(100):
+        _got = _gather(after=60, prev=_prev, tx=299 * 60 * 4 * _MB + _i * 60 * 5000)
+        _prev = _got["_tx"]
+    ok(_eta(_got) is None, "a trickle of other traffic does not")
+
+    # Before anything has finished the ETA comes from the live rate, whose average
+    # started from nothing and put the first figure at over six times the truth.
+    _fresh()
+    _prev, _ratios = None, []
+    for _i in range(12):
+        _got = _gather(prev=_prev, tx=_i * 2 * 10 * _MB)
+        _prev = _got["_tx"]
+        _ratios.append(_eta(_got) and round(_eta(_got) / (10 ** 12 / (10 * _MB)), 2))
+    ok(_ratios[1] is None and set(_ratios) == {None, 1.0},
+       "the ETA waits for a few readings, then is right from the first: %r" % _ratios)
+
+    # A slot whose byte count is still zero stopped the whole reading.
+    _fresh()
+    try:
+        _got = _gather(("D:\\zero.bin", "z"), size=5 * _MB, field12=0, live=0)
+        ok(_got["files"][0][0] == "zero.bin", "a slot with no part size yet is read like any other")
+    except ZeroDivisionError as exc:
+        ok(False, "a slot with no part size yet is read like any other: %r" % exc)
+finally:
+    bbdata.LFDIR = _lf_before
+    _fresh()
+
+# The trend compared the time left with yesterday's, so a backup exactly on
+# schedule was a day better every day, and one that stood still was steady.
+bbdata.ETA_HIST = os.path.join(FIX, "eta-hist")
+
+
+class _PinnedDay(_PinnedClock):
+    def strftime(self, fmt, t=None):
+        return time.strftime(fmt, t or time.localtime(self._at))
+
+
+def _trend(days_on, left_days):
+    """The trend `days_on` days after noon, with that many days still to go."""
+    bbdata.time = _PinnedDay(NOON + days_on * 86400)
+    try:
+        return bbdata._eta_trend({"eta_seconds": left_days * 86400.0, "eta_samples": 10})
+    finally:
+        bbdata.time = _saved["time"]
+
+
+def _trend_from(*samples):
+    if os.path.exists(bbdata.ETA_HIST):
+        os.unlink(bbdata.ETA_HIST)
+    return [_trend(*x) for x in samples][-1]
+
+
+_t = _trend_from((0, 20), (1.4, 18.6))
+ok(_t and _t["direction"] == "steady" and _t["delta_seconds"] == 0 and type(_t["delta_seconds"]) is int,
+   "a backup on schedule is steady the next day: %r" % _t)
+_t = _trend_from((0, 20), (6, 14))
+ok(_t and _t["direction"] == "steady", "and after five days with no monitor running: %r" % _t)
+_t = _trend_from((0, 20), (3, 20))
+ok(_t and _t["direction"] == "worsening" and _t["delta_seconds"] == 3 * 86400,
+   "one that has not moved in three days is three days slower: %r" % _t)
+_t = _trend_from((0, 20), (1, 16))
+ok(_t and _t["direction"] == "improving" and _t["delta_seconds"] == -3 * 86400,
+   "one that gained three days is three days better: %r" % _t)
+for _bad in ('{"20260908": 1728000.0}', '{"20260908": [1, null]}', '{"20260908": [1]}'):
+    with open(bbdata.ETA_HIST, "w") as fh:
+        fh.write(_bad)
+    try:
+        _t = _trend(0, 20)
+    except Exception as exc:
+        _t = exc
+    ok(_t is None, "a day's record in another shape is passed over: %s %r" % (_bad, _t))
+
+# The history files were emptied and then written, so a disk that filled up in
+# between lost a year of them. The full disk is real as far as the code can
+# tell: the file opens, and the write fails.
+_hist = os.path.join(FIX, "full", "history")
+os.makedirs(os.path.dirname(_hist))
+_files_before = {n: getattr(bbdata, n) for n in
+                 ("PROGRESS_HIST", "ETA_HIST", "MILESTONES_MARK", "DONE_MARK", "RPTS")}
+bbdata.RPTS = os.path.join(FIX, "full-reports")
+os.makedirs(bbdata.RPTS)
+with open(bbdata.RPTS + "/bzstat_firstbackupfirstfileuploadedmillis.txt", "w") as fh:
+    fh.write("1700000000000")
+_real_open = open
+
+
+class _FullDisk:
+    def __init__(self, fh):
+        self.fh = fh
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        self.fh.close()
+
+    def write(self, text):
+        raise OSError(28, "No space left on device")
+
+
+def _full_open(path, mode="r", *a, **k):
+    fh = _real_open(path, mode, *a, **k)
+    return _FullDisk(fh) if "w" in mode else fh
+
+
+_b = {"total": 4 * 1099511627776, "done": 4 * 1099511627776, "pct": 100.0, "eta_seconds": 86400.0, "eta_samples": 10}
+for _const, _old, _call in (
+        ("PROGRESS_HIST", '{"20200101": 1.5}', lambda: bbdata.progress_history(data=_b)),
+        ("ETA_HIST", '{"20200101": [1577836800, 86400]}', lambda: bbdata._eta_trend(_b)),
+        ("MILESTONES_MARK", '{"pct25": 1}', lambda: bbdata.milestones(_b)),
+        ("DONE_MARK", "", lambda: bbdata.completion(_b))):
+    setattr(bbdata, _const, _hist)
+    with open(_hist, "w") as fh:
+        fh.write(_old)
+    bbdata.open = _full_open
+    try:
+        _call()
+    finally:
+        del bbdata.open
+    ok(bbdata.read(_hist) == _old and os.listdir(os.path.dirname(_hist)) == ["history"],
+       "%s survives a full disk, with nothing left beside it" % _const)
+    _call()
+    ok(len(bbdata.read(_hist)) > len(_old) and os.listdir(os.path.dirname(_hist)) == ["history"],
+       "and is written once there is room")
+for _n, _v in _files_before.items():
+    setattr(bbdata, _n, _v)
+
 # The banner sits beside a gauge drawn by human(), which renders TB at 1024^4.
 # At a decimal 10^12 it announced the first terabyte over a gauge reading
 # 931.3 GB, and the mark is latched to disk, so waiting could not correct it.
@@ -1188,6 +1469,34 @@ finally:
     bbdata.tail_log = _tail
 ok("lostlock" in kinds, "health() raises lostlock from the transmit log: %r" % kinds)
 
+# Each day has its own log. The count started again at midnight, so the warning
+# went away until the new log held two losses of its own.
+_ld_before, bbdata.LOGDIR = bbdata.LOGDIR, os.path.join(FIX, "bztransmit")
+os.makedirs(bbdata.LOGDIR)
+
+
+def _tlog(day, text, stamp):
+    p = os.path.join(bbdata.LOGDIR, "bztransmit%d.log" % day)
+    with open(p, "w") as fh:
+        fh.write(text)
+    os.utime(p, (stamp, stamp))
+
+
+_LOST = "ERROR:\tLost four hour lock\n"
+_PASS = "ToDoUtils.cpp:1379 bz_done file recorded for upload: x\n"
+try:
+    _tlog(23, _LOST * 9, 1000)
+    _tlog(24, _PASS + _LOST * 4, 2000)
+    ok(bbdata.lost_lock() == 4, "yesterday's losses count")
+    _tlog(25, "started\n" + _LOST, 3000)
+    ok(bbdata.lost_lock() == 5, "and still do once a new day's log begins: %r" % bbdata.lost_lock())
+    _tlog(25, _LOST + _PASS, 3000)
+    ok(bbdata.lost_lock() == 0, "a pass in the new log clears them")
+    _tlog(25, _PASS + "chunk line\n" * 30000, 3000)
+    ok(bbdata.lost_lock() == 0, "also when a busy day has pushed that pass out of the log's tail")
+finally:
+    bbdata.LOGDIR = _ld_before
+
 # Drives by letter, not by size, and a letter that has carried two volumes (a
 # remap gives the drive a new identity) shows the newer first, the older marked.
 def _vol(g, hexmp, seen):
@@ -1378,6 +1687,33 @@ tl.observe({"ok": True, "state": "Idle"}, now=3200)
 line = [e["note"] for e in tl.listing() if e["note"]][-1]
 ok(line.startswith("Uploaded 0 files in"),
    "a bundle finished before the spell is not counted: %r" % line)
+
+# The report that a small file was already held can land a poll after its row.
+def _small(i, dedup, name="a.jpg"):
+    return {"id": i, "name": name, "time": "12:00:01", "chunked": False, "measured": False, "dedup": dedup}
+tl = bbtimeline.Timeline()
+tl.observe(_tx([]), now=4000)
+tl.observe(_tx([_small(1, False)]), now=4002)
+tl.observe(_tx([_small(1, True)]), now=4004)
+tl.observe({"ok": True, "state": "Idle"}, now=4006)
+tl.observe({"ok": True, "state": "Idle"}, now=4100)
+line = [e["note"] for e in tl.listing() if e["note"]][-1]
+ok(line.startswith("Uploaded 0 files in 4s, 1 already backed up"),
+   "a file marked as held a poll late is not also counted as sent: %r" % line)
+ok([e["at"] for e in tl.listing()] == [4000, 4004, 4006],
+   "a spell's summary goes where it ended, not after what came next: %r" % [e["at"] for e in tl.listing()])
+# Two files of one name finished in the same second.
+tl = bbtimeline.Timeline()
+tl.observe(_tx([]), now=5000)
+tl.observe(_tx([{"id": i, "name": "IMG_0001.jpg", "time": "12:00:01", "chunked": False, "bytes": n * 1048576,
+                 "measured": True} for i, n in ((7, 5), (8, 7))]), now=5002)
+tl.observe({"ok": True, "state": "Idle"}, now=5100)
+line = [e["note"] for e in tl.listing() if e["note"]][-1]
+ok(line.startswith("Uploaded 2 files (12.0 MB)"), "two files of one name in one second are two files: %r" % line)
+_rows = bbweb.api_v1_payload({"recent": [
+    {"id": 7, "chunked": False, "name": "a.jpg", "thr": 1, "t": "12:00:01", "bytes": 5, "secs": 1, "kbit": 1}],
+    "sess": 0})
+ok(_rows["files"]["recent"][0].get("id") == 7, "the row's id reaches the timeline")
 
 # ---- notifications ----------------------------------------------------------------------
 import bbnotify

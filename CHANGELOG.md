@@ -250,6 +250,16 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - The notification for passes losing the four-hour lock is now sent, where before it never was, and
   the one for a scan stopped at a directory says what is wrong instead of just "scanstop". Quiet
   hours that start in the hour skipped when the clocks go forward now run that night.
+- The estimated finish date holds steady when the backup is on schedule, and goes when uploading
+  stops. The trend compared the time left with yesterday's, so a backup on schedule read "1d better"
+  every day and one that stood still read as steady. The estimate also kept using the last ten
+  transfers however old they were; after an hour with nothing uploaded it now reads "not yet". For
+  the first seconds after the monitor opened it was up to six times too long.
+- Files that share a name are told apart in Recently Completed, the chunk strip and the timeline. A
+  second `disk.img` from another folder was not listed or counted towards the estimate, and showed
+  the first one's chunks. The timeline also counted some files Backblaze already held as uploaded,
+  the lost-lock warning went away at each new day's log, and a full `/config` could wipe the
+  progress history.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start
