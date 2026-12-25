@@ -22,7 +22,11 @@ echo "Backblaze client settings"
 
 _cfg_bzcli="${BBDIR}/bzcli.exe"
 if [ ! -f "$_cfg_bzcli" ]; then
-    NOTE "bzcli is not in this image"
+    if [ -f "${BBDIR}/bzserv.exe" ]; then
+        NOTE "bzcli is not in this image"
+    else
+        NOTE "the client is not installed yet"
+    fi
     echo
     return
 fi
@@ -31,11 +35,33 @@ fi
 # the cd cannot leak into the rest of bb-doctor, and with PATH set explicitly
 # rather than trusted from the caller: bzcli.exe will not run at all unless it
 # is launched from its install directory under this exact environment.
+#
+# Bounded, because Wine can hang on start-up and that is when the doctor is
+# needed. The output goes through a file: a process a hung call leaves behind
+# would hold a pipe open, and the doctor would wait on that instead. No setsid
+# here, so that timeout can stop everything the call started.
 _cfg_report() {
     ( cd "$BBDIR" 2>/dev/null \
       && env PATH="/opt/wine/bin:${PATH}" WINEPREFIX="$PREFIX" WINEDEBUG=-all HOME=/config \
-             wine bzcli.exe report -v "$1" ) 2>/dev/null
+             timeout -k 5 45 wine bzcli.exe report -v "$1" ) </dev/null >"$_cfg_tmp" 2>/dev/null
 }
+
+# Ask for one subtree and leave the answer in _cfg_out. After one call has run
+# out of time the rest would too, so they are skipped.
+_cfg_hung=0
+_cfg_ask() {
+    _cfg_out=""
+    [ "$_cfg_hung" = 1 ] && return
+    _cfg_report "$1"
+    case $? in
+        124|137) _cfg_hung=1
+                 WARN "bzcli did not answer within 45 seconds, so the client's settings were not all checked" ;;
+        *)       _cfg_out="$(cat "$_cfg_tmp" 2>/dev/null)" ;;
+    esac
+}
+
+# No answer for $1. The time-out above has already said so once for all of them.
+_cfg_unanswered() { [ "$_cfg_hung" = 1 ] || WARN "could not query bzcli for $1"; }
 
 # A quoted string value for $2 out of the pretty-printed JSON in $1, or empty if
 # the key is absent or its value is not a string.
@@ -50,14 +76,35 @@ _cfg_bool() {
         | sed 's/.*:[[:space:]]*//'
 }
 
-_cfg_license="$(_cfg_report /backup/license)"
-_cfg_status="$(_cfg_report /backup/status)"
-_cfg_install="$(_cfg_report /backup/installation)"
-_cfg_settings="$(_cfg_report /settings)"
+_cfg_tmp="$(mktemp)"
+_cfg_ask /backup/license;      _cfg_license="$_cfg_out"
+_cfg_ask /backup/status;       _cfg_status="$_cfg_out"
+_cfg_ask /backup/installation; _cfg_install="$_cfg_out"
+_cfg_ask /settings;            _cfg_settings="$_cfg_out"
+rm -f "$_cfg_tmp"
+
+# -- Sign-in ----------------------------------------------------------------------
+# Before the first sign-in the client has no licence, freeze or encryption state:
+# it answers {"installed": false} and null, which read as faults further down.
+# The file test is install_unfinished in startapp.sh.
+_cfg_signed_out=0
+if [ ! -e "$BZ/bzinfo.xml" ] && [ ! -e "$BZ/bzreports/bzserv_version.txt" ]; then
+    _cfg_signed_out=1
+    WARN "the client is not signed in yet, so nothing is backed up"
+    NOTE "sign in from the Backblaze window. If it does not ask, restart the container"
+    NOTE "and the sign-in comes back."
+elif [ "$(_cfg_bool "$_cfg_status" installed)" = "false" ]; then
+    # Signed in at some time, so a restart does not bring the installer back.
+    _cfg_signed_out=1
+    BAD "the client reports no backup account, although it has been signed in before"
+    NOTE "open the Backblaze window and check that it still shows your account."
+fi
 
 # -- Licence --------------------------------------------------------------------
-if [ -z "$_cfg_license" ]; then
-    WARN "could not query bzcli for /backup/license"
+if [ "$_cfg_signed_out" = 1 ]; then
+    :
+elif [ -z "$_cfg_license" ]; then
+    _cfg_unanswered /backup/license
 else
     _cfg_lstatus="$(_cfg_str "$_cfg_license" status)"
     _cfg_lrenew="$(_cfg_str "$_cfg_license" renewal_failure)"
@@ -86,12 +133,17 @@ else
 fi
 
 # -- Safety freeze ----------------------------------------------------------------
-if [ -z "$_cfg_status" ]; then
-    WARN "could not query bzcli for /backup/status"
+if [ "$_cfg_signed_out" = 1 ]; then
+    :
+elif [ -z "$_cfg_status" ]; then
+    _cfg_unanswered /backup/status
 else
     _cfg_freeze="$(_cfg_str "$_cfg_status" safety_freeze)"
     if [ "$_cfg_freeze" = "not_frozen" ]; then
         OK "backup is not safety-frozen"
+    elif [ -z "$_cfg_freeze" ]; then
+        # With its service down the client answers without this value.
+        WARN "the client did not say whether Backblaze has safety-frozen this backup"
     else
         BAD "Backblaze has safety-frozen this backup"
         NOTE "see https://www.backblaze.com/computer-backup/docs/resolve-a-safety-freeze"
@@ -99,8 +151,10 @@ else
 fi
 
 # -- Encryption ---------------------------------------------------------------------
-if [ -z "$_cfg_install" ]; then
-    WARN "could not query bzcli for /backup/installation"
+if [ "$_cfg_signed_out" = 1 ]; then
+    :
+elif [ -z "$_cfg_install" ]; then
+    _cfg_unanswered /backup/installation
 else
     _cfg_pek="$(_cfg_bool "$_cfg_install" has_pek)"
     if [ "$_cfg_pek" = "true" ]; then
@@ -113,7 +167,7 @@ fi
 
 # -- Drive selection, and the config-loop check that reuses its parse -------------
 if [ -z "$_cfg_settings" ]; then
-    WARN "could not query bzcli for /settings"
+    _cfg_unanswered /settings
 else
     # bzdirfilter_add is a flat array of {dir, whichfiles} objects, one entry per
     # line pair in the pretty-printed output. Paired positionally rather than by

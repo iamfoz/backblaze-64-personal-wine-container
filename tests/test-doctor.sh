@@ -171,6 +171,10 @@ chmod +x "$FX/bin/wine"
 mkdir -p "$PFX/drive_c/Program Files/Backblaze"; : > "$PFX/drive_c/Program Files/Backblaze/bzserv.exe"
 rm -f "$LOCK"; : > "$LOGCUR"
 mkproc "bzbui.exe -noquiet"
+OUT="$(run --fix)"
+has "$OUT" "\[info\] the Backblaze service (bzserv) is not running, as expected before the first sign-in" "service: not running before the first sign-in is not a fault"
+grep -q "started the Backblaze service" <<<"$OUT" && { echo "FAIL service: --fix started it with nobody signed in"; FAILED=$((FAILED+1)); } || echo "PASS service: and --fix leaves it alone"
+rm -rf "$FX/proc/900"; echo '<bzinfo/>' > "$BZ/bzinfo.xml"
 has "$(run)" "\[FAIL\] the Backblaze service (bzserv) is not running" "service: GUI up with no bzserv is reported"
 has "$(run --fix)" "fixed: started the Backblaze service" "service: --fix starts it and sees it running"
 mkproc "bzbui.exe -noquiet" "bzserv.exe"
@@ -323,6 +327,67 @@ CF="$(env PATH="$FX/bin:$PATH" sh -c 'eval "$(sed -n "/_cfg_find_config_in()/,/^
 [ "$CF" = "$FX/pool/appdata/Backblaze64" ] && echo "PASS config: the config directory is found under the pool by inode" || { echo "FAIL config: got '$CF'"; FAILED=$((FAILED+1)); }
 CF="$(env PATH="$FX/bin:$PATH" sh -c 'eval "$(sed -n "/_cfg_find_config_in()/,/^    _cfg_config_dir=/p" "$1" | sed "\$d")"; _cfg_find_config_in "$2" "$(stat -c %d:%i "$3")"' _ "$CDROP" "$FX/pool/other" "$FX/pool/appdata/Backblaze64")"
 [ -z "$CF" ] && echo "PASS config: and not under a drive that does not hold it" || { echo "FAIL config: found '$CF' under the wrong root"; FAILED=$((FAILED+1)); }
+
+# ---- the config drop-in: what the client says about its licence and freeze ------
+# wine answers each query from a file named for the last part of its path.
+CPFX="$FX/cfg/wine/"; CBZ="${CPFX}dosdevices/c:/ProgramData/Backblaze/bzdata"; CBB="${CPFX}drive_c/Program Files/Backblaze"
+mkdir -p "$CBZ/bzreports" "$CBB" "$FX/cfgbin" "$FX/ans"
+cat > "$FX/cfgbin/wine" <<EOF
+#!/bin/sh
+echo "\$4" >> "$FX/cfg/asked"
+[ -f "$FX/ans/hang" ] && { setsid sleep 6 & sleep 6; }
+cat "$FX/ans/\${4##*/}" 2>/dev/null
+EOF
+chmod +x "$FX/cfgbin/wine"
+cfg(){ rm -f "$FX/cfg/asked"; env CONFIG_DIR="$FX/cfg" PATH="$FX/cfgbin:$FX/bin:$PATH" sh -c 'PREFIX="$1"; BZ="$2"; BBDIR="$3"; OK(){ echo "[ok] $*"; }; WARN(){ echo "[warn] $*"; }; BAD(){ echo "[FAIL] $*"; }; NOTE(){ echo "  $*"; }; . "$4"' _ "$CPFX" "$CBZ" "$CBB" "$CDROP" 2>&1; }
+hasnt(){ if grep -q "$2" <<<"$1"; then echo "FAIL $3 (found '$2')"; FAILED=$((FAILED+1)); else echo "PASS $3"; fi; }
+OUT="$(cfg)"
+has "$OUT" "the client is not installed yet" "settings: no client yet is said as such"
+: > "$CBB/bzserv.exe"
+has "$(cfg)" "bzcli is not in this image" "settings: a client without bzcli still says that"
+: > "$CBB/bzcli.exe"
+
+# As answered by a client installed and never signed in to (2026-12-23).
+echo null > "$FX/ans/license"; echo null > "$FX/ans/installation"; echo '{}' > "$FX/ans/settings"
+printf '{\n  "installed": false\n}\n' > "$FX/ans/status"
+OUT="$(cfg)"
+[ "$(grep -c "not signed in yet" <<<"$OUT")" = 1 ] && echo "PASS settings: not signed in is said once" || { echo "FAIL settings: not signed in is not said once"; FAILED=$((FAILED+1)); }
+hasnt "$OUT" "\[FAIL\]" "settings: and nothing is reported as failed"
+hasnt "$OUT" "licence\|frozen\|encryption" "settings: nor any licence, freeze or encryption verdict given"
+# A client that has been signed in and lost its account file. A restart does not
+# bring the installer back for it, so it is not told that.
+mkdir -p "$CBZ/bzreports"; echo 10.0.1.1069 > "$CBZ/bzreports/bzserv_version.txt"
+OUT="$(cfg)"
+has "$OUT" "\[FAIL\] the client reports no backup account" "settings: an account lost after sign-in is a problem"
+hasnt "$OUT" "not signed in yet\|licence\|frozen" "settings: and is not called a new client, or frozen"
+rm -f "$CBZ/bzreports/bzserv_version.txt"
+
+echo '<bzinfo/>' > "$CBZ/bzinfo.xml"
+printf '{\n  "status": "billing_active",\n  "renewal_failure": "none"\n}\n' > "$FX/ans/license"
+printf '{\n  "has_pek": false\n}\n' > "$FX/ans/installation"
+printf '{\n  "installed": true,\n  "safety_freeze": "not_frozen"\n}\n' > "$FX/ans/status"
+OUT="$(cfg)"
+has "$OUT" "\[ok\] the licence is active" "settings: a signed-in client gets its licence line"
+has "$OUT" "\[ok\] backup is not safety-frozen" "settings: and its freeze line"
+has "$OUT" "no private encryption key is set" "settings: and its encryption line"
+hasnt "$OUT" "not signed in" "settings: and is not called signed out"
+printf '{\n  "installed": true,\n  "safety_freeze": "frozen"\n}\n' > "$FX/ans/status"
+has "$(cfg)" "\[FAIL\] Backblaze has safety-frozen this backup" "settings: a freeze the client reports is a problem"
+printf '{\n  "installed": true\n}\n' > "$FX/ans/status"
+OUT="$(cfg)"
+has "$OUT" "\[warn\] the client did not say whether Backblaze has safety-frozen" "settings: no freeze value is a warning"
+hasnt "$OUT" "\[FAIL\]" "settings: and not a freeze"
+
+# A hung Wine: one time-out, one warning, no more calls. What a hung call leaves
+# running holds its output open, and the doctor must not wait for that either.
+if REAL_TIMEOUT="$(command -v timeout)"; then
+    printf '#!/bin/sh\nshift 3\nexec "%s" -k 1 1 "$@"\n' "$REAL_TIMEOUT" > "$FX/cfgbin/timeout"; chmod +x "$FX/cfgbin/timeout"
+    touch "$FX/ans/hang"; T0=$(date +%s); OUT="$(cfg)"; T1=$(date +%s); rm -f "$FX/ans/hang" "$FX/cfgbin/timeout"
+    [ "$(wc -l < "$FX/cfg/asked" | tr -d ' ')" = 1 ] && echo "PASS settings: a hung Wine is asked once" || { echo "FAIL settings: a hung Wine was asked $(wc -l < "$FX/cfg/asked") times"; FAILED=$((FAILED+1)); }
+    [ $((T1 - T0)) -lt 5 ] && echo "PASS settings: and does not hold the doctor up" || { echo "FAIL settings: a hung Wine held the doctor up for $((T1 - T0))s"; FAILED=$((FAILED+1)); }
+    [ "$(grep -c "\[warn\]" <<<"$OUT")" = 1 ] && has "$OUT" "did not answer within 45 seconds" "settings: with one warning" || { echo "FAIL settings: a hung Wine did not give one warning"; FAILED=$((FAILED+1)); }
+fi
+rm -rf "$FX/cfg" "$FX/cfgbin" "$FX/ans"
 
 # ---- the drives drop-in: folders that are separate filesystems -----------------
 # A ZFS pool mapped at its root: every share is a separate dataset, and the

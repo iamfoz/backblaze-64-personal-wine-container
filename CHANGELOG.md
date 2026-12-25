@@ -186,6 +186,14 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   whole response back, so a consumer on port 5800 received nothing, not even the fifteen-second
   keep-alive. Revoking the key, its expiry or switching the API off now ends a stream that is
   already open.
+- A client that is installed but not signed in no longer makes the container unhealthy. `bb-health`
+  said `DOWN` because Backblaze's service was not running, which it can't do before the first
+  sign-in, and the container logged a failed start every five minutes. `bb-doctor` now says once
+  that the client is not signed in. It used to report an unknown licence and a safety freeze that
+  did not exist.
+- `bb-doctor` no longer hangs when Wine does. It asked the client for its settings with no time
+  limit, so a stuck Wine stopped the report before the storage, memory and backup checks. It now
+  gives up after 45 seconds, says so and carries on.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start
