@@ -93,7 +93,13 @@ FROM base AS wine-winehq
 #    container has no use for, adding back only the Wine runtime libs Backblaze
 #    needs (TLS, fonts, X render/extension libs). winbind is omitted too (its
 #    only use here is Wine's unused NTLM auth).
-RUN mkdir -p /config/log /tmp/run && \
+
+# CI gives this a new value on every run that publishes, so that the packages below
+# are the current ones. Otherwise this layer comes from the build cache, and an
+# image rebuilt every week keeps the packages of whenever the cache was filled.
+ARG APT_REFRESH
+RUN echo "package refresh: ${APT_REFRESH:-none}" && \
+    mkdir -p /config/log /tmp/run && \
     /etc/cont-init.d/10-init-users.sh && \
     printf 'Package: systemd systemd:i386 systemd-sysv systemd-sysv:i386\nPin: release *\nPin-Priority: -1\n' \
         > /etc/apt/preferences.d/no-systemd && \
@@ -132,7 +138,13 @@ RUN set -eu; for b in wine wine64 wineserver wineboot winepath winecfg wineconso
 # Only the tools startapp.sh uses and the libraries this Wine links against:
 # no WineHQ repository, no i386 libraries, no systemd pinning. The init_env
 # scaffolding mirrors the base image's add-pkg helper, as in the stage above.
-RUN mkdir -p /config/log /tmp/run && \
+
+# CI gives this a new value on every run that publishes, so that the packages below
+# are the current ones. Otherwise this layer comes from the build cache, and an
+# image rebuilt every week keeps the packages of whenever the cache was filled.
+ARG APT_REFRESH
+RUN echo "package refresh: ${APT_REFRESH:-none}" && \
+    mkdir -p /config/log /tmp/run && \
     /etc/cont-init.d/10-init-users.sh && \
     apt-get update && \
     apt-get install -y --no-install-recommends \

@@ -24,13 +24,22 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+# Only the jobs that push an image may write packages. A job's own permissions
+# replace these, so each names both.
 permissions:
   contents: read
-  packages: write
 
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository_owner }}/backblaze-personal-wine
+  # Whether this run may publish. A pull request never does, and nor does a run
+  # started by hand on a branch other than main: it builds and tests that branch,
+  # and used to put it on the tags that people take main from.
+  PUBLISH: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) }}
+  # Each build below also gets APT_REFRESH, which has a run that may publish
+  # install the current Wine and Ubuntu packages instead of taking them from the
+  # cache. The build that is tested and the one that is pushed need the same
+  # value, or the pushed image is not the tested one.
 
 jobs:
   # Everything that can be checked without building an image. This job exists for
@@ -92,7 +101,13 @@ jobs:
     runs-on: ubuntu-24.04
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    permissions:
+      contents: read
+      packages: write
     strategy:
+      # One Ubuntu version failing must not cancel the other, which may be
+      # publishing a release.
+      fail-fast: false
       matrix:
         # ubuntu24 is the default (oldest supported LTS). The shared :latest/:main/
         # version tags track it for stability. ubuntu26 ships as :ubuntu26 for early
@@ -136,10 +151,10 @@ jobs:
             [registry."docker.io"]
               mirrors = ["mirror.gcr.io"]
 
-      # Login against a Docker registry except on PR
+      # Login against a Docker registry, only on a run that may publish
       # https://github.com/docker/login-action
       - name: Log into registry ${{ env.REGISTRY }}
-        if: github.event_name != 'pull_request'
+        if: env.PUBLISH == 'true'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -187,11 +202,17 @@ jobs:
           build-args: |
             BUILD_REV=${{ github.sha }}
             BUILD_NUMBER=${{ github.run_number }}
+            APT_REFRESH=${{ env.PUBLISH == 'true' && github.run_id || '' }}
           load: true
           tags: bb-smoketest:${{ matrix.dockerfile }}
           platforms: linux/amd64
           cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache,mode=max
+          cache-to: type=local,dest=/tmp/.buildx-cache-new,mode=max
+
+      # The local cache never drops a layer, so the new one replaces the old
+      # instead of being added to it.
+      - name: Keep only this build's layers in the cache
+        run: rm -rf /tmp/.buildx-cache && mv /tmp/.buildx-cache-new /tmp/.buildx-cache
 
       - name: Smoke test the built image
         run: ./.github/smoke-test.sh bb-smoketest:${{ matrix.dockerfile }}
@@ -214,7 +235,7 @@ jobs:
             echo "OK: $ws is unpatched"
           '
 
-      # Push only once the smoke test has passed (and never on a pull request).
+      # Push only once the smoke test has passed, and only on a run that may publish.
       # The layers are already in the cache the test build populated, so this step
       # assembles and pushes rather than rebuilding.
       - name: Build and push Docker image
@@ -227,18 +248,18 @@ jobs:
             DOCKER_IMAGE_VERSION=${{ steps.meta.outputs.version }}
             BUILD_REV=${{ github.sha }}
             BUILD_NUMBER=${{ github.run_number }}
-          push: ${{ github.event_name != 'pull_request' }}
+            APT_REFRESH=${{ env.PUBLISH == 'true' && github.run_id || '' }}
+          push: ${{ env.PUBLISH == 'true' }}
           platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=local,src=/tmp/.buildx-cache
-          cache-to: type=local,dest=/tmp/.buildx-cache,mode=max
 
-  # The beta image: Ubuntu 26.04 with Wine built from source and the upload-speed
-  # patch applied. Compiling Wine takes much longer than the stable images, so this
-  # runs on the weekly schedule and on demand rather than on every push. The build
-  # cache keys on the Dockerfile and the patch, so repeat runs are fast until one
-  # of those changes.
+  # The beta image: Ubuntu 26.04 with Wine built from source and the patches in
+  # patches/series applied. Compiling Wine takes much longer than the stable images,
+  # so this runs on the weekly schedule and on demand rather than on every push. The
+  # build cache keys on the Dockerfile and the patches, so repeat runs are fast until
+  # one of those changes.
   #
   # It publishes only the :beta tag. The stable tags come from the build
   # job above. The guard below fails the job rather than let a mistake in the tag
@@ -247,6 +268,9 @@ jobs:
     needs: tests
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
@@ -282,6 +306,7 @@ jobs:
               mirrors = ["mirror.gcr.io"]
 
       - name: Log into registry ${{ env.REGISTRY }}
+        if: env.PUBLISH == 'true'
         uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f  # v4.6.0
         with:
           registry: ${{ env.REGISTRY }}
@@ -305,11 +330,17 @@ jobs:
             DOCKER_IMAGE_VERSION=beta
             BUILD_REV=${{ github.sha }}
             BUILD_NUMBER=${{ github.run_number }}
+            APT_REFRESH=${{ env.PUBLISH == 'true' && github.run_id || '' }}
           load: true
           tags: bb-beta-test:local
           platforms: linux/amd64
           cache-from: type=local,src=/tmp/.buildx-cache-beta
-          cache-to: type=local,dest=/tmp/.buildx-cache-beta,mode=max
+          cache-to: type=local,dest=/tmp/.buildx-cache-beta-new,mode=max
+
+      # The local cache never drops a layer, so the new one replaces the old
+      # instead of being added to it.
+      - name: Keep only this build's layers in the cache
+        run: rm -rf /tmp/.buildx-cache-beta && mv /tmp/.buildx-cache-beta-new /tmp/.buildx-cache-beta
 
       - name: Smoke test the beta image
         run: ./.github/smoke-test.sh bb-beta-test:local
@@ -384,7 +415,13 @@ jobs:
             grep -ac sock_stream_send_ready /opt/wine/bin/wineserver
           ' || true
 
+      # Docker refuses capitals in an image name, and a fork's owner can have them.
+      - name: Work out the tag
+        id: tags
+        run: echo "tags=${REGISTRY}/${IMAGE_NAME,,}:beta" >> "$GITHUB_OUTPUT"
+
       - name: Push the beta image
+        if: env.PUBLISH == 'true'
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a  # v7.3.0
         with:
           context: .
@@ -393,11 +430,11 @@ jobs:
             DOCKER_IMAGE_VERSION=beta
             BUILD_REV=${{ github.sha }}
             BUILD_NUMBER=${{ github.run_number }}
+            APT_REFRESH=${{ env.PUBLISH == 'true' && github.run_id || '' }}
           push: true
           platforms: linux/amd64
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:beta
+          tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=local,src=/tmp/.buildx-cache-beta
-          cache-to: type=local,dest=/tmp/.buildx-cache-beta,mode=max
 
   # :latest-patched. The stable container (Dockerfile.ubuntu24) on the fork's
   # Wine instead of WineHQ's, built with WINE_FLAVOUR=patched from the same
@@ -416,6 +453,9 @@ jobs:
     needs: tests
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     env:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
@@ -486,7 +526,8 @@ jobs:
         id: tags
         run: |
           set -eu
-          img="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}"
+          # Lower case, because Docker refuses capitals and a fork's owner can have them.
+          img="${REGISTRY}/${IMAGE_NAME,,}"
           if [ "${GITHUB_REF#refs/tags/}" != "$GITHUB_REF" ]; then
             ver="${GITHUB_REF#refs/tags/}"
             tags="$img:latest-patched,$img:${ver}-patched"
@@ -520,11 +561,17 @@ jobs:
             DOCKER_IMAGE_VERSION=${{ steps.tags.outputs.version }}
             BUILD_REV=${{ github.sha }}
             BUILD_NUMBER=${{ github.run_number }}
+            APT_REFRESH=${{ env.PUBLISH == 'true' && github.run_id || '' }}
           load: true
           tags: bb-patched-test:local
           platforms: linux/amd64
           cache-from: type=local,src=/tmp/.buildx-cache-patched
-          cache-to: type=local,dest=/tmp/.buildx-cache-patched,mode=max
+          cache-to: type=local,dest=/tmp/.buildx-cache-patched-new,mode=max
+
+      # The local cache never drops a layer, so the new one replaces the old
+      # instead of being added to it.
+      - name: Keep only this build's layers in the cache
+        run: rm -rf /tmp/.buildx-cache-patched && mv /tmp/.buildx-cache-patched-new /tmp/.buildx-cache-patched
 
       - name: Smoke test the patched image
         run: ./.github/smoke-test.sh bb-patched-test:local
@@ -563,8 +610,8 @@ jobs:
             DOCKER_IMAGE_VERSION=${{ steps.tags.outputs.version }}
             BUILD_REV=${{ github.sha }}
             BUILD_NUMBER=${{ github.run_number }}
+            APT_REFRESH=${{ env.PUBLISH == 'true' && github.run_id || '' }}
           push: true
           platforms: linux/amd64
           tags: ${{ steps.tags.outputs.tags }}
           cache-from: type=local,src=/tmp/.buildx-cache-patched
-          cache-to: type=local,dest=/tmp/.buildx-cache-patched,mode=max
