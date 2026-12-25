@@ -3320,6 +3320,67 @@ for _args in (("create", "--label", "made while off", "--scope", "read"), ("list
 bbapi.set_enabled(True)
 ok(_apikey_says("list")[1] == "", "and says nothing while it is on")
 
+# ---- the container's time beside quiet hours -------------------------------------------
+# The windows run in the container's zone and the page is read in the browser's.
+def _in_zone(tz, fn):
+    """fn() with the container's TZ set to `tz`."""
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = tz
+    time.tzset()
+    try:
+        return fn()
+    finally:
+        if before is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = before
+        time.tzset()
+
+
+_SUMMER, _WINTER = 1782000000, 1798500000          # 2026-06-21 00:00 and 2026-12-28 23:20, both UTC
+if os.path.isfile("/usr/share/zoneinfo/Europe/London"):
+    ok(_in_zone("Europe/London", lambda: bbquiet.clock(_SUMMER)) ==
+       {"now": _SUMMER, "zone": "Europe/London", "utc_offset": 3600}, "the clock names the zone and its summer offset")
+    ok(_in_zone("Europe/London", lambda: bbquiet.clock(_WINTER))["utc_offset"] == 0, "and its winter one")
+    ok(_in_zone("Europe/Lodnon", lambda: bbquiet.clock(_WINTER)) == {"now": _WINTER, "zone": "UTC", "utc_offset": 0},
+       "a zone that does not exist is UTC, as the C library has it")
+    ok(_in_zone("BST", lambda: bbquiet.clock(_SUMMER)) == {"now": _SUMMER, "zone": "UTC", "utc_offset": 0},
+       "so is an abbreviation that names no zone")
+    ok(_in_zone("BST-1", lambda: bbquiet.clock(_SUMMER)) == {"now": _SUMMER, "zone": "BST", "utc_offset": 3600},
+       "one with an offset is a rule, and keeps its name")
+    ok(_in_zone("EST5EDT,M3.2.0,M11.1.0", lambda: bbquiet.clock(_WINTER)) ==
+       {"now": _WINTER, "zone": "EST", "utc_offset": -18000}, "a TZ that is a rule goes by its abbreviation")
+
+    def _across():
+        """State from before the clocks go back, for times after it."""
+        weekly = {"enabled": True, "windows": [dict(DAILY, days=[6], start="20:00", end="21:00")]}
+        return (sch.state(weekly, _local(2026, 10, 24, 12, 0)), sch.state(CONF, _local(2026, 10, 24, 23, 0)),
+                sch.state(weekly, _local(2026, 10, 18, 22, 0)))
+    _st = _in_zone("Europe/London", _across)
+    ok(_st[0]["next_start_str"] == "Sun 20:00", "a start after the clocks change is on the new time: %r" % _st[0]["next_start_str"])
+    ok(_st[1]["window_end_str"] == "07:00", "so is an end: %r" % _st[1]["window_end_str"])
+    ok(_st[2]["next_start_str"] == "Sun 25 Oct 20:00", "a start a week off carries the date: %r" % _st[2]["next_start_str"])
+ok(set(bbweb._quiet_body(CONF)["clock"]) == {"now", "zone", "utc_offset"}, "the panel's payload has the clock")
+if shutil.which("node"):
+    _CLOCK_FNS = ["two", "offsetText", "clockText", "browserOffset", "clockDiffers"]
+    _tz_before = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Tokyo"                # the browser's zone, for node
+    try:
+        _clocks = _js(bbweb.SETTINGS_HTML, _CLOCK_FNS,
+                      "return [[1798500000, 0, 'Europe/London', 0], [1798500000, 19800, 'Asia/Kolkata', 90], [1798500000, -12600, 'X', 0],"
+                      " [1798500000, 0, 'UTC', 0]].map(function(c){ return clockText({now: c[0], utc_offset: c[1], zone: c[2]}, c[3]); });")
+        _far = _js(bbweb.SETTINGS_HTML, _CLOCK_FNS + ["quietStateText"],
+                   "return [clockDiffers({now: 1798500000, utc_offset: 0}), clockDiffers({now: 1798500000, utc_offset: 32400}),"
+                   " quietStateText({enabled: true, in_window: true, window_end: 1798527600, window_end_str: '07:00'}),"
+                   " quietStateText({enabled: true, next_start: 1798495200, next_start_str: 'Mon 22:00'})];")
+    finally:
+        os.environ.pop("TZ") if _tz_before is None else os.environ.update(TZ=_tz_before)
+    ok(_clocks == ["Container time: 23:20 (Europe/London, UTC+0)", "Container time: 04:51 (Asia/Kolkata, UTC+5:30)",
+                   "Container time: 19:50 (X, UTC-3:30)", "Container time: 23:20 (UTC+0)"],
+       "the clock is drawn from the server's reading and offset: %r" % _clocks)
+    ok(_far == [True, False, "In a window until 07:00.", "Next window: Mon 22:00."],
+       "a browser in another zone is told so, and still shows the container's times: %r" % _far)
+
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))
     for m in XPASS:

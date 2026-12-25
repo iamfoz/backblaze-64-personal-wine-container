@@ -170,6 +170,9 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   version now running and the one before. The container's updater installs Backblaze's newest
   client at every start, so this is the event to line up with a backup that has started
   misbehaving. On by default like the other events. The Settings tab turns it off.
+- The quiet hours panel shows the container's time and zone, and every quiet hours time on the
+  Settings and Status tabs is now in that zone. They were shown in the browser's zone, although the
+  windows run on the container's clock. A line says so when the two differ.
 
 ### Fixed
 

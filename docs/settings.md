@@ -28,7 +28,7 @@ On Unraid, clearing the **Backblaze Version** box puts the template's value back
 | `GROUP_ID` | `1000` (`100` in the Unraid template) | The group the client runs as. |
 | `SUP_GROUP_IDS` | empty | More group numbers for that user, separated by commas. |
 | `UMASK` | `0022` | The permissions mask for new files. |
-| `TZ` | `Etc/UTC` | The [time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), such as `Europe/London`. Quiet hours use it. |
+| `TZ` | `Etc/UTC` | The [time zone](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones), such as `Europe/London`. Quiet hours use it, and their panel on the Settings tab shows the container's time. |
 | `APP_NICENESS` | `0` | The client's priority, from `-20` (highest) to `19` (lowest). A value below 0 also needs `--cap-add=SYS_NICE`. |
 
 ## Desktop

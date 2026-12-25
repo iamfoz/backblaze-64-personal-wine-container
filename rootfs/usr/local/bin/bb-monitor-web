@@ -539,6 +539,28 @@ THEME_CSS = """  :root{
 PAGE_CSS = """  html{background:var(--bg);}
 """
 
+# The container's clock, for the two pages that speak of quiet hours. The windows
+# run in the container's time zone. A browser knows its own zone and not that
+# one, so it prints the times the server has already written out, and draws this
+# clock from the server's reading and offset. Between readings it counts with a
+# timer that does not move when somebody corrects the computer's clock.
+QUIET_CLOCK_JS = """var CLOCK = null, CLOCK_READ = 0;
+function seconds(){ return (window.performance && performance.now ? performance.now() : Date.now()) / 1000; }
+function setClock(c){ if(c){ CLOCK = c; CLOCK_READ = seconds(); } }
+function two(n){ return (n < 10 ? '0' : '') + n; }
+function offsetText(o){
+  var m = Math.round(Math.abs(o) / 60);
+  return 'UTC' + (o < 0 ? '-' : '+') + Math.floor(m / 60) + (m % 60 ? ':' + two(m % 60) : '');
+}
+function clockText(c, passed){
+  var d = new Date((c.now + passed + c.utc_offset) * 1000);
+  return 'Container time: ' + two(d.getUTCHours()) + ':' + two(d.getUTCMinutes()) +
+         ' (' + (c.zone === 'UTC' ? '' : c.zone + ', ') + offsetText(c.utc_offset) + ')';
+}
+function browserOffset(c){ return -new Date(c.now * 1000).getTimezoneOffset() * 60; }
+function clockDiffers(c){ return !!c && browserOffset(c) !== c.utc_offset; }
+"""
+
 # The key management page, framed by the API tab in the shell. Served from
 # /apikeys, which is reached as /monitor/apikeys and so sits behind the same
 # auth_request as the dashboard. Creating a key must never be reachable from the
@@ -1121,6 +1143,8 @@ SETTINGS_HTML = """<!doctype html>
     <label class="switch"><input type="checkbox" id="quiet-enabled"> <span>Quiet hours enabled</span></label>
     <span class="dim" id="quiet-state"></span>
   </div>
+  <p class="dim" id="quiet-clock" style="margin:8px 0 0"></p>
+  <p class="dim" id="quiet-zone" style="margin:0" hidden></p>
   <div id="windows"></div>
   <button class="ghost" id="win-add">Add window</button>
   <div class="row" style="margin-top:12px"><button id="quiet-save">Save quiet hours</button><span class="dim" id="quiet-msg"></span></div>
@@ -1455,7 +1479,7 @@ document.getElementById('notify-save').addEventListener('click', function(){
 });
 
 // ---- quiet hours ----
-var DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+""" + QUIET_CLOCK_JS + """var DAYS = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 function winRow(w){
   var days = DAYS.map(function(d, i){ return '<label><input type="checkbox" class="win-day" value="'+i+'"'+((w.days||[]).indexOf(i) >= 0 ? ' checked' : '')+'> '+d+'</label>'; }).join('');
   return '<div class="win"><div class="days">'+days+'</div>' +
@@ -1468,12 +1492,26 @@ function quietStateText(st){
   // The windows are kept while the switch is off, and none of them does anything.
   if(!st.enabled) return 'Off.';
   if(st.in_window){
-    var until = st.window_end ? new Date(st.window_end*1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '';
+    var until = st.window_end_str || '';
     if(st.override_until) return 'In a window until ' + until + '. Started by hand, so left running until then.';
     return 'In a window until ' + until + (st.active ? '. Paused by quiet hours.' : '.');
   }
-  if(st.next_start) return 'Next window: ' + new Date(st.next_start*1000).toLocaleString([], {weekday:'short', hour:'2-digit', minute:'2-digit'}) + '.';
+  if(st.next_start) return 'Next window: ' + (st.next_start_str || '') + '.';
   return 'No windows yet.';
+}
+function drawClock(){
+  if(!CLOCK) return;
+  document.getElementById('quiet-clock').textContent = clockText(CLOCK, seconds() - CLOCK_READ);
+  var note = document.getElementById('quiet-zone');
+  note.hidden = !clockDiffers(CLOCK);
+  if(!note.hidden) note.textContent = 'This browser is at ' + offsetText(browserOffset(CLOCK)) +
+    '. The TZ variable sets the time zone of the container.';
+}
+// The lines above the windows. They hold nothing anyone types, so every answer
+// may redraw them.
+function renderQuietState(d){
+  setClock(d.clock); drawClock();
+  document.getElementById('quiet-state').textContent = quietStateText(d.state);
 }
 // Both this card and the recovery switch are read again every 30 seconds. The
 // flag is set by the first unsaved edit, and while it is set the poll updates
@@ -1484,7 +1522,7 @@ function renderQuiet(d){
   QUIET_DIRTY = false; QUIET_JSON = JSON.stringify(d.config);
   document.getElementById('quiet-enabled').checked = !!d.config.enabled;
   document.getElementById('windows').innerHTML = (d.config.windows||[]).map(winRow).join('') || '<p class="dim">No windows yet.</p>';
-  document.getElementById('quiet-state').textContent = quietStateText(d.state);
+  renderQuietState(d);
 }
 function collectQuiet(){
   return {enabled: document.getElementById('quiet-enabled').checked,
@@ -1499,7 +1537,7 @@ function loadQuiet(){
 function pollQuiet(){
   return fetch('manage/quiet', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(d){
     // Unchanged is left alone too: a redraw would close a time box in use.
-    if(QUIET_DIRTY || JSON.stringify(d.config) === QUIET_JSON) document.getElementById('quiet-state').textContent = quietStateText(d.state);
+    if(QUIET_DIRTY || JSON.stringify(d.config) === QUIET_JSON) renderQuietState(d);
     else renderQuiet(d);
   });
 }
@@ -1897,6 +1935,7 @@ loadMounts();
 loadDoctor();
 loadExclusions();
 setInterval(pollQuiet, 30000);
+setInterval(drawClock, 1000);
 setInterval(loadWatchdog, 30000);
 setInterval(loadNotices, 30000);
 </script>
@@ -2051,7 +2090,7 @@ function pretty(r){
   var s = String(r==null?'':r).replace(/^BZ_/, '').replace(/^FILE_/, '');
   return s ? s.toLowerCase().replace(/_/g, ' ') : String(r==null?'':r);
 }
-var PERM = 'BZ_FILE_PERMANENT_BAD_PERMISSIONS';
+""" + QUIET_CLOCK_JS + """var PERM = 'BZ_FILE_PERMANENT_BAD_PERMISSIONS';
 var DATA = null;   // the last answer from /manage/status
 var REASON = '';   // the reason chip in force, empty meaning all of them
 
@@ -2187,7 +2226,8 @@ function renderNotices(j){
                : q.active && !(q.enabled && q.in_window)
                ? 'Quiet hours are over, and the backup is being started again.'
                : q.active ? 'The backup starts again when the window ends' +
-                            (q.window_end ? ', at ' + esc(fmtTime(q.window_end)) : '') + '.'
+                            (q.window_end_str ? ', at ' + esc(q.window_end_str) +
+                             (clockDiffers(q.clock) ? ' container time' : '') : '') + '.'
                // Escaped like everything else here. For a code the monitor
                // knows, this is one of the monitor's constants. For one it
                // does not, it is the reason string from the client's
@@ -3033,6 +3073,12 @@ def _refresh_client():
     except Exception as exc:
         _client_refresh.release()
         sys.stderr.write("bb-monitor-web: client configuration: %s\n" % exc)
+
+
+def _quiet_body(conf):
+    """What the quiet-hours panel is drawn from."""
+    return {"schema": bbapi.SCHEMA, "config": conf, "state": _quiet.state(conf),
+            "clock": bbquiet.clock()}
 
 
 def _after_snapshot(api):
@@ -4902,8 +4948,7 @@ class Handler(BaseHTTPRequestHandler):
             return True
         if path == "/manage/quiet":
             conf = bbquiet.load()
-            self._json(200, {"schema": bbapi.SCHEMA, "config": conf,
-                             "state": _quiet.state(conf), "days": list(bbquiet.DAYS)})
+            self._json(200, dict(_quiet_body(conf), days=list(bbquiet.DAYS)))
             return True
         if path == "/manage/watchdog":
             self._json(200, dict(bbrecover.state(), schema=bbapi.SCHEMA))
@@ -5012,7 +5057,7 @@ class Handler(BaseHTTPRequestHandler):
                              "pause_label": snap.get("pause_label"),
                              "inherit": snap.get("inherit"),
                              "milestones": snap.get("milestones"),
-                             "quiet": _quiet.state(),
+                             "quiet": dict(_quiet.state(), clock=bbquiet.clock()),
                              "timeline": timeline()})
             return True
         return False
@@ -5202,7 +5247,7 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError as exc:
                 self._json(400, {"error": str(exc)})
                 return
-            self._json(200, {"schema": bbapi.SCHEMA, "config": conf, "state": _quiet.state(conf)})
+            self._json(200, _quiet_body(conf))
             return
         if path == "/manage/doctor":
             try:

@@ -17,7 +17,7 @@
 # memory only, a restart left the pause in force after the window had ended, and
 # paused a backup that a person had started.
 
-import datetime, json, os, sys, tempfile, threading, time
+import datetime, json, os, re, sys, tempfile, threading, time
 
 import bbapi
 
@@ -122,6 +122,39 @@ def _at(day, minutes):
     """
     return time.mktime((day.year, day.month, day.day,
                         minutes // 60, minutes % 60, 0, 0, 0, -1))
+
+
+def clock(now=None):
+    """The container's clock for the page: now, the zone and its offset now.
+
+    A TZ that names no zone file is run as UTC by the C library, which then
+    reports a made-up abbreviation for it. So TZ is only the zone's name when
+    the file is there, and says UTC when it looks like a name and is not.
+    """
+    now = now if now is not None else time.time()
+    t = time.localtime(now)
+    tz = os.environ.get("TZ", "").lstrip(":")
+    zone = t.tm_zone
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*", tz):
+        if os.path.isfile("/usr/share/zoneinfo/" + tz):
+            zone = tz
+        elif "/" in tz or tz.isalpha():
+            zone = "UTC"
+    return {"now": now, "zone": zone, "utc_offset": t.tm_gmtoff}
+
+
+def _hhmm(epoch):
+    """The container's wall clock at `epoch`. The page prints this as it is,
+    because a browser knows neither the zone nor when its clocks change."""
+    return time.strftime("%H:%M", time.localtime(epoch))
+
+
+def _day_hhmm(epoch, now):
+    """The same with the day in front, and the date once the day alone could
+    be read as this week's."""
+    t = time.localtime(epoch)
+    far = epoch - now >= 6 * 86400
+    return DAYS[t.tm_wday] + (time.strftime(" %d %b", t) if far else "") + " " + _hhmm(epoch)
 
 
 def in_window(conf, now=None):
@@ -340,7 +373,9 @@ class Scheduler:
         # so only publish it as an end when there is a window to end.
         return {"enabled": conf.get("enabled", False), "in_window": w is not None,
                 "window_end": int(end) if w else None,
+                "window_end_str": _hhmm(end) if w else None,
                 "next_start": None if w else (int(end) if end else None),
+                "next_start_str": None if w or not end else _day_hhmm(end, now),
                 "active": self.active,
                 "override_until": int(self.override_until) if self.override_until else None,
                 "last": last}
