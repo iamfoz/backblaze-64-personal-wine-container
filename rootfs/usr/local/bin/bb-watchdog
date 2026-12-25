@@ -86,6 +86,7 @@ down_seen=0        # a DOWN was acted on at the previous action, so it has persi
 # into a fork storm on a host that is usually short of resources already.
 int_or() { case "$1" in ''|*[!0-9]*) echo "$2" ;; *) echo "$1" ;; esac; }
 INTERVAL="$(int_or "$INTERVAL" 300)"
+[ "$INTERVAL" -eq 0 ] && INTERVAL=300      # sleep 0 would run bb-health without a pause
 COOLDOWN_MIN="$(int_or "$COOLDOWN_MIN" 30)"
 STALL_MIN="$(int_or "$STALL_MIN" 20)"
 

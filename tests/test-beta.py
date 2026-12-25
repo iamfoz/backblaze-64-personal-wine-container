@@ -1757,6 +1757,375 @@ except ValueError as exc:
     ok(bbquiet.load() == _before, "a bad value refuses the whole file before anything is written: %s" % exc)
 bbconfig.available = _avail_before
 
+# ---- /api/v1 as a consumer sees it, against openapi.json ----------------------------
+# A client is generated from openapi.json, so what the server sends is checked
+# against it over HTTP: every field documented with the right type, every status
+# code declared, and no body where none is declared. The payload is built by the
+# real readers from fixture files, so a field added to one of them and not to
+# the document fails here.
+import http.client, inspect
+import bbctl, bbreport, bbtools
+
+_DOC = os.path.join(BETA, "share", "bb-monitor", "openapi.json")
+ok(open(_DOC, "rb").read() == open(os.path.join(HERE, "..", "docs", "openapi.json"), "rb").read(),
+   "docs/openapi.json and the copy in the image are the same file")
+with open(_DOC, encoding="utf-8") as fh:
+    _spec31 = json.load(fh)
+_TYPES = {"object": dict, "array": list, "string": str, "integer": int, "number": (int, float),
+          "boolean": bool, "null": type(None)}
+
+
+def _deref(node):
+    while "$ref" in node:
+        ref, node = node["$ref"], _spec31
+        for part in ref.lstrip("#/").split("/"):
+            node = node[part]
+    return node
+
+
+def _is(value, name):
+    if isinstance(value, bool):
+        return name == "boolean"
+    return isinstance(value, _TYPES[name])
+
+
+def _against(value, schema, at="$"):
+    """What in value the schema does not allow, as a list. Stricter than JSON
+    Schema: a field that is not documented is an error too."""
+    schema = _deref(schema)
+    if "oneOf" in schema:
+        tries = [_against(value, s, at) for s in schema["oneOf"]]
+        return [] if [] in tries else max(tries, key=lambda t: "is not one of" not in t[0])
+    want = schema.get("type")
+    if want is None:
+        return []
+    want = [want] if isinstance(want, str) else want
+    if not any(_is(value, w) for w in want):
+        return ["%s is not one of %s: %r" % (at, want, value)]
+    if "enum" in schema and value not in schema["enum"]:
+        return ["%s is not in the enum: %r" % (at, value)]
+    out = []
+    if isinstance(value, dict):
+        props, extra = schema.get("properties", {}), schema.get("additionalProperties")
+        for k, v in value.items():
+            if k in props:
+                out += _against(v, props[k], at + "." + k)
+            elif not extra:
+                out.append("%s.%s is not documented" % (at, k))
+            elif isinstance(extra, dict):
+                out += _against(v, extra, at + "." + k)
+    elif isinstance(value, list) and "items" in schema:
+        for i, v in enumerate(value):
+            out += _against(v, schema["items"], "%s[%d]" % (at, i))
+    return out
+
+
+_now_s = int(time.time())
+_vol_xml = '<bzvolume bzVolumeGuid="%s" %s />'
+_api_files = {
+    bbdata.BZSTAT_TOTAL: 'totnumbytesforbackup="4000000000000" totnumfilesforbackup="1000"'
+        + "".join(_vol_xml % (g, 'pervol_sel_for_backup_numbytes="100"' + n)
+                  for g, n in (("vD", ' pervol_sel_for_backup_numfiles="10"'), ("vE", ""))),
+    bbdata.BZSTAT_REMAIN: 'remainingnumbytesforbackup="1000000000001" remainingnumfilesforbackup="300"'
+        + _vol_xml % ("vD", 'pervol_remaining_files_numbytes="40" pervol_remaining_files_numfiles="4"'),
+    bbdata.RPTS + "/bzstat_firstbackupfirstfileuploadedmillis.txt": str((_now_s - 100000) * 1000),
+    bbdata.RPTS + "/bzstat_lastbackupcompleted.xml": 'gmt_millis="%d"' % ((_now_s - 100000) * 1000),
+    bbdata.RPTS + "/bzstat_upload_success.xml": '<one_upload_success_stat day="20261001" num_upload_success="9" '
+                                                'num_upload_fail_CvtTooBusy="2" />',
+    bbdata.RPTS + "/bzstat_compress_save.xml": 'num_bytes_saved="5"',
+    bbdata.PERFXML: 'perf_in_kbits_per_sec_larger_1mb="900" perf_in_kbits_per_sec_smaller_1mb="90"',
+    bbdata.FLISTS + "/filestats.xml": 'everythingnum="10" everythingtotbytes="100" pictnum="4" ahguidcreated="20260101"',
+    bbdata.FLISTS + "/topdirs.xml.future": 'numtopdirs="28" next_to_index="14"',
+    bbdata.FLISTS + "/filestats.xml.future": 'everythingnum="10" everythingtotbytes="100"',
+    bbdata.PAUSEINFO: '<x pauseuntil_gmt_millis="%d" pauseuntil_reason="ca_down_but_network_alive" />' % ((_now_s + 900) * 1000),
+    bbdata.RECOVERY_LOG: "%d\twatchdog\trecovered: stopped the pass\n" % (_now_s - 60),
+    bbdata.MILESTONES_MARK: json.dumps({"pct25": _now_s - 60}),
+    bbdata.PROGRESS_HIST: json.dumps({"20261001": 10, "20261002": 10.5}),
+    bbdata.ETA_HIST: json.dumps({"20200101": 9000000.5}),
+    bbdata.DONE_MARK: "done_at=%d days=3 bytes=4" % (_now_s - 60),
+    bbdata.OVERVIEW: "",
+}
+_client_raw = {
+    "/backup/license": {"status": "expires_20261004001046", "type": "personal", "renewal_failure": "card_declined",
+                        "renewal_fail": {"gmt_time": "20261001000000"}},
+    "/backup/installation": {"has_pek": False, "version": "10.0.3.1075"},
+    "/backup/datacenter": {"cluster": "004", "url": "https://ca004.backblaze.com"},
+    "/backup/status": {"safety_freeze": "frozen", "summary": "Backing up", "bztransmit": "running"},
+    "/settings": {"num_backup_threads": 4, "backup_schedule_type": "continuously",
+                  "bzdirfilter_add": [{"dir": "d:\\", "whichfiles": "all"}, {"dir": "e:\\", "whichfiles": "none"}]},
+}
+_SKIPPED_ROW = "2026-10-01\tcannot_read\tD:\\Jane\\payslip.pdf\n"
+
+
+def _full_payload():
+    bt = bbdata.backup_totals()
+    # The estimate gather() works out: bytes over a measured rate, so a float.
+    bt.update(eta_seconds=(bt["total"] - bt["done"]) / 700001.0, eta_samples=9)
+    act = bbdata.activity()
+    pause = dict(bbdata.pause_state(), draining=False)
+    d = {"state": "Transmitting", "backup": bt, "threads": 4, "rate": 1.5, "sess": 7, "chunks": 2,
+         "mem": (1, 2, 50.0, 3), "swap": (1, 2, 50.0), "memory_by_process": [{"name": "bzfilelist", "rss_bytes": 1}],
+         "scan": bbdata.scan_progress(True), "activity": act, "pause": pause, "pause_label": bbdata.pause_label(pause),
+         "inherit": bbdata.inherit(text='inherit_stage="tbs_downloading" prog_out_of_thousand="305" '
+                                        'tot_num_bytes_in_ibs_file="9" gmt_millis_this_file_written="1700000000000"',
+                                   file_mtime=1, log_mtime=1),
+         "health": [(k, "text") for k, _, _, _, _ in bbweb.WARNING_KINDS if k not in ("selection", "licence", "renewal")],
+         "skipped": bbdata.skipped_files(), "skipped_list": bbdata.skipped_list(),
+         "last_backup_days": bbdata.last_backup_days(), "first_backup": bbdata.first_backup(bt),
+         "latency_ms": 12.5, "latency_host": "pod.example", "latency_note": None, "upload_pod": "pod.example",
+         "compress_saved": bbdata.compress_saved(), "perf": bbdata.measured_perf(),
+         "upload_success": bbdata.upload_success_today(), "upload_history": bbdata.upload_history(),
+         "completion": bbdata.completion(bt), "milestones": bbdata.milestones(bt),
+         "progress_history": bbdata.progress_history(record=False), "composition": bbdata.composition(),
+         "per_volume": bbdata.per_volume(), "remaining_shape": bbdata.remaining_shape(bt),
+         "backing_up_since": bbdata.backing_up_since(), "eta_trend": bbdata._eta_trend(bt),
+         "files": [("film.mkv", 10485760, 99999999, 12.34, (2, 10)), ("a.txt", 5, 0, 1, None)],
+         "recent": [{"name": "film.mkv", "t": "10:00:00", "chunked": True, "done": 3, "total": 3, "bytes": 9, "first": 1, "last": 4},
+                    {"name": "a.txt", "t": "10:00:00", "chunked": False, "small": True, "dedup": True},
+                    {"name": "b.jpg", "t": "10:00:00", "chunked": False, "thr": 1, "bytes": 9, "secs": 2, "kbit": 36}],
+         "chunkmap": {"file": "film.mkv", "total": 10, "sent": [0, 1], "inflight": [2]}}
+    return bbweb.api_v1_payload(d)
+
+
+_kept = [(bbdata, n, getattr(bbdata, n)) for n in ("read", "RPTS", "_mtime", "ETA_HIST", "MILESTONES_MARK", "client_state")] \
+    + [(bbconfig, n, getattr(bbconfig, n)) for n in ("available", "_cache", "write", "health")] \
+    + [(bbctl, n, getattr(bbctl, n)) for n in ("available", "run")] \
+    + [(bbreport, n, getattr(bbreport, n)) for n in ("available", "start", "status")] \
+    + [(bbtools, n, getattr(bbtools, n)) for n in ("available", "start", "status")] \
+    + [(bbweb, n, getattr(bbweb, n)) for n in ("_latest_api", "CORS_ORIGINS")]
+_server = bbweb.ThreadingHTTPServer(("127.0.0.1", 0), bbweb.Handler)
+_server.daemon_threads = True
+threading.Thread(target=_server.serve_forever, daemon=True).start()
+_saved_keys = bbapi._read()
+
+
+def _call(path, key=None, method="GET", body=None, origin=None, length=None):
+    conn = http.client.HTTPConnection("127.0.0.1", _server.server_address[1], timeout=10)
+    headers = {"Connection": "close"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    if origin:
+        headers["Origin"] = origin
+    if length:
+        headers["Content-Length"] = str(length)
+    try:
+        conn.request(method, "/api/v1" + path, body, headers)
+        r = conn.getresponse()
+        return r.status, r.headers, r.read()
+    finally:
+        conn.close()
+
+
+def _documented(route, code, key, msg, path=None, method="GET", body=None, length=None):
+    """Make the request, and hold the answer to what the document says of it."""
+    status, headers, raw = _call(path or route, key, method, body, length=length)
+    said = _spec31["paths"][route][method.lower()]["responses"].get(str(status))
+    if status != code:
+        wrong = ["answered %d" % status]
+    elif said is None:
+        wrong = ["%d is not declared" % status]
+    elif not raw:
+        wrong = ["a body is declared and none is sent"] if "content" in _deref(said) else []
+    elif "application/json" not in _deref(said).get("content", {}):
+        wrong = ["a body is sent and none is declared"]
+    else:
+        wrong = _against(json.loads(raw), _deref(said)["content"]["application/json"]["schema"])
+    ok(not wrong, "%s %s, %s: %s" % (method, route, msg, "; ".join(wrong[:12]) or "as documented"))
+    return json.loads(raw) if raw else {}
+
+
+try:
+    # The skipped-files report is read from disk through a cache keyed on its
+    # stamp, so it is a real file and the rest are answered from the table.
+    _rpts, bbdata.RPTS = bbdata.RPTS, os.path.join(FIX, "rpts")
+    _api_files[bbdata.RPTS + bbdata.SKIPPED] = _SKIPPED_ROW * 2
+    os.makedirs(bbdata.RPTS, exist_ok=True)
+    with open(bbdata.RPTS + bbdata.SKIPPED, "w") as fh:
+        fh.write("# SkippedFilesReportStarted\n" + _SKIPPED_ROW * 2)
+    # The two histories are written as well as read, so they move too.
+    for _n in ("ETA_HIST", "MILESTONES_MARK"):
+        _was = getattr(bbdata, _n)
+        setattr(bbdata, _n, os.path.join(FIX, os.path.basename(_was)))
+        _api_files[getattr(bbdata, _n)] = _api_files.pop(_was)
+    bbdata.read = lambda path: _api_files.get(path, _api_files.get(path.replace(bbdata.RPTS, _rpts), ""))
+    bbdata._mtime = lambda path: time.time()
+    bbdata.client_state = lambda: ("Transmitting", "D:\\film.mkv")
+    bbconfig._cache = {"at": time.time(), "error": None, "started": 0,
+                       "data": dict(bbconfig._shape(_client_raw), ok=True, at=_now_s, error=None)}
+    bbapi.set_enabled(True)
+    _, _all = bbapi.create("everything", list(bbapi.ORDER))
+    _, _plain_read = bbapi.create("no names", ["read"])
+    _full = _full_payload()
+    bbweb._latest_api = _full
+
+    _got = _documented("/status", 200, _all, "with everything set")
+    _props = _spec31["components"]["schemas"]["Status"]["properties"]
+    ok(set(_props) - {"error"} <= set(_got), "every documented status field is sent: missing %r"
+       % sorted(set(_props) - {"error"} - set(_got)))
+    _empty = sorted(k for k, v in _got.items() if v in (None, [], {}))
+    ok(not _empty, "and the fixture sets every one of them, so each was compared: %r" % _empty)
+    _documented("/status", 200, _plain_read, "without read:files")
+    bbweb._latest_api = bbweb.api_v1_payload({"pause": {"paused": False, "until": None, "reason": None, "draining": False}, "state": "Idle",
+                                              "threads": 0, "sess": 0, "chunks": 0})
+    _documented("/status", 200, _all, "before the client has reported anything")
+    bbweb._latest_api = {"schema": bbapi.SCHEMA, "ok": False, "error": "warming up"}
+    _documented("/status", 200, _all, "before the first snapshot")
+    _documented("/status", 200, _plain_read, "before the first snapshot, without read:files")
+    bbweb._latest_api = _full
+
+    # Every kind of health warning reaches the document, the guide and the gauges.
+    _kinds = {k for k, _, _, _, _ in bbweb.WARNING_KINDS} - {"selection"}
+    _raised = set(re.findall(r'out\.append\(\("(\w+)"', inspect.getsource(bbdata.health) + inspect.getsource(bbconfig.health)))
+    ok(_raised == _kinds, "every kind that is raised is in WARNING_KINDS: %r" % sorted(_raised ^ _kinds))
+    _enum = _deref(_spec31["components"]["schemas"]["Health"]["items"])["properties"]["kind"]["enum"]
+    ok(set(_enum) == _kinds, "openapi.json lists every kind the health list can hold: %r" % sorted(set(_enum) ^ _kinds))
+    with open(os.path.join(HERE, "..", "docs", "api-v1.md"), encoding="utf-8") as fh:
+        _guide = fh.read()
+    _section = _guide.split("### `health`\n")[1].split("\n### ")[0]
+    _listed = set(re.findall(r"^\| `(\w+)` \| ", _section.split("Raised when")[-1], re.M))
+    ok(_listed == _kinds, "and api-v1.md does: %r" % sorted(_listed ^ _kinds))
+    ok(not [k for k in _props if "`%s`" % k not in _guide], "api-v1.md names every status field: missing %r"
+       % [k for k in _props if "`%s`" % k not in _guide])
+    _text = _call("/metrics", _all)[2].decode()
+    for _g in ("health_warning", "health_dismissed"):
+        _in = set(re.findall(r'^bb64_%s\{kind="(\w+)"\}' % _g, _text, re.M))
+        ok(_in == _kinds, "bb64_%s has a sample for each: %r" % (_g, sorted(_in ^ _kinds)))
+    ok('bb64_health_warning{kind="scanstop"} 1' in _text, "a stopped scan reads 1 on the alerting gauge")
+    # The text format: one HELP and one TYPE per name, ahead of its samples,
+    # with the samples of one name together.
+    _heads = re.findall(r"^# (HELP|TYPE) (\S+)", _text, re.M)
+    ok(len(_heads) == len(set(_heads)), "no metric declares its HELP or TYPE twice (%d lines, %d different)"
+       % (len(_heads), len(set(_heads))))
+    _runs = [n for n, _ in itertools.groupby(re.findall(r"^(?:# (?:HELP|TYPE) )?(bb64_\w+)", _text, re.M))]
+    ok(len(_runs) == len(set(_runs)), "the lines of one metric are together")
+
+    # ?fields= the ways an HTTP library writes it.
+    for _q in ("state,paused", "state%2Cpaused", "state,%20paused", "state,+paused", "fields=state&fields=paused"):
+        _r = json.loads(_call("/status?" + (_q if "=" in _q else "fields=" + _q), _all)[2])
+        ok(set(_r) == {"schema", "ok", "state", "paused"}, "?%s returns both fields: %r" % (_q, sorted(_r)))
+    ok(set(json.loads(_call("/status?fields=", _all)[2])) == set(_full), "an empty list still returns everything")
+
+    # The other routes that answer with JSON.
+    _r = _documented("/key", 200, _all, "a valid key")
+    _said = _spec31["paths"]["/key"]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["properties"]
+    ok(set(_said) == set(_r), "and /key sends every field it is said to: %r" % sorted(set(_said) ^ set(_r)))
+    _documented("/openapi.json", 404, _all, "an image with no document")
+    bbctl.available = lambda: True
+    _r = _documented("/control", 200, _all, "a key that holds both")
+    ok(len(_r.get("actions", [])) == 2, "and it lists both")
+    for _res, _code in ((True, 200), (False, 502)):
+        bbctl.run = lambda name, r=_res: (r, "detail")
+        _documented("/control/{action}", _code, _all, "client says %s" % _res, "/control/pause", "POST")
+    bbctl.available = lambda: False
+    _documented("/control/{action}", 503, _all, "no bzcli", "/control/pause", "POST")
+    _documented("/control/{action}", 404, _all, "an unknown action", "/control/explode", "POST")
+    bbconfig.available = lambda: True
+    _r = _documented("/client", 200, _all, "a reading in hand")
+    ok(_r["client"]["selection_notices"] and _r["client"]["drive_selection"], "with the drives in it")
+    _documented("/client", 200, _plain_read, "without read:files")
+    _body = json.dumps({"key": "num_backup_threads", "value": 4})
+    for _res, _code in ((True, 200), (False, 502)):
+        bbconfig.write = lambda k, v, r=_res: (r, "detail")
+        _documented("/client", _code, _all, "client says %s" % _res, None, "POST", _body)
+    _documented("/client", 400, _all, "a malformed body", None, "POST", "{")
+    for _p, _at in (("/client", None), ("/tools/{name}", "/tools/version")):
+        bbtools.available = lambda name: True
+        _documented(_p, 413, _all, "a body over the limit", _at, "POST", None, 1000001)
+    bbconfig.available = lambda: False
+    _documented("/client", 503, _all, "no bzcli")
+    _documented("/client", 503, _all, "no bzcli", None, "POST", _body)
+    bbreport.available = lambda: False
+    _documented("/report", 503, _all, "no bb-report", None, "POST")
+    bbreport.available = lambda: True
+    bbreport.start = lambda: ("a0", False)
+    bbreport.status = lambda jid: {"job": jid, "state": "running", "started": 1, "error": None} if jid == "a0" else None
+    _documented("/report", 202, _all, "a bundle started", None, "POST")
+    _documented("/report/{job}", 200, _all, "a job", "/report/a0")
+    _documented("/report/{job}", 404, _all, "no such job", "/report/zz")
+    _documented("/report/download/{token}", 404, None, "a spent link", "/report/download/zz")
+    # A real run of the shortest thing there is, so the record is bbtools' own.
+    _argv = bbtools.TOOLS["version"]["argv"]
+    bbtools.TOOLS["version"]["argv"] = ["/bin/echo"]
+    try:
+        _r = _documented("/tools/{name}", 202, _all, "a run started", "/tools/version", "POST")
+        for _ in range(100):
+            if bbtools.status(_r["id"])["state"] != "running":
+                break
+            time.sleep(0.05)
+        _documented("/tools/job/{id}", 200, _all, "a finished job", "/tools/job/" + _r["id"])
+        _documented("/tools", 200, _all, "the list")
+        _, _dia = bbapi.create("no names, checks", ["diagnose"])
+        _documented("/tools/job/{id}", 200, _dia, "without read:files", "/tools/job/" + _r["id"])
+        _documented("/tools/{name}", 400, _all, "an unknown option", "/tools/version", "POST", '{"options": ["x"]}')
+        bbtools.available = lambda name: True
+        _documented("/tools/{name}", 403, _dia, "a repair without the permission", "/tools/doctor", "POST", '{"options": ["fix"]}')
+    finally:
+        bbtools.TOOLS["version"]["argv"] = _argv
+
+    # Every route that takes a key answers 401 with no body, and 404 with none
+    # when the switch is off, and the document says so of each.
+    _open = [(r, m) for r, ms in _spec31["paths"].items() for m, op in ms.items() if op.get("security") != []]
+    for _live, _code in ((True, "401"), (False, "404")):
+        bbapi.set_enabled(_live)
+        _odd = []
+        for _route, _m in _open:
+            _p = re.sub(r"\{\w+\}", lambda m: {"{action}": "pause", "{name}": "doctor"}.get(m.group(0), "zz"), _route)
+            _st, _h, _raw = _call(_p, "bb64_00000000_" + "A" * 43, _m.upper())
+            _said = _spec31["paths"][_route][_m]["responses"].get(_code)
+            _mixed = _said and "No body when no active key" in _deref(_said)["description"]
+            if str(_st) != _code or _raw or _said is None or ("content" in _deref(_said) and not _mixed):
+                _odd.append("%s %s" % (_m.upper(), _route))
+        ok(not _odd, "%s without a body, as documented, on every route%s: %r"
+           % (_code, "" if _live else " with the switch off", _odd))
+
+    # A page on an allowed origin has to be able to read a refusal. A container
+    # with no key must still look like one that has no API.
+    _origin = "https://dash.example.com"
+    bbweb.CORS_ORIGINS = (_origin,)
+    _acao = lambda r: (r[0], r[1].get("Access-Control-Allow-Origin"))
+    ok(_acao(_call("/status", _all, origin=_origin)) == (404, _origin), "switched off, the 404 can be read by an allowed origin")
+    ok(_acao(_call("/status", _all, origin="https://other.example")) == (404, None), "and not by another")
+    bbapi.set_enabled(True)
+    ok(_acao(_call("/status", "wrong", origin=_origin)) == (401, _origin), "a 401 can be read by an allowed origin")
+    ok(_acao(_call("/status", "wrong", origin="https://other.example")) == (401, None), "and not by another")
+    with bbapi._mutate():
+        bbapi._write([])
+    _st, _h, _raw = _call("/status", _all, origin=_origin)
+    ok(_st == 404 and not _raw and set(_h.keys()) == {"Server", "Date", "Content-Length"},
+       "with no key the 404 carries nothing extra: %r" % sorted(_h.keys()))
+finally:
+    _server.shutdown()
+    _server.server_close()
+    for _mod, _n, _v in _kept:
+        setattr(_mod, _n, _v)
+    with bbapi._mutate():
+        bbapi._write(_saved_keys)
+    bbapi.set_enabled(True)
+
+# A key made in the terminal while the switch is off does not work, and nothing
+# said so.
+_cli = importlib.util.spec_from_loader("bbapikey", SourceFileLoader("bbapikey", os.path.join(BETA, "bin", "bb-apikey")))
+_apikey = importlib.util.module_from_spec(_cli)
+_cli.loader.exec_module(_apikey)
+
+
+def _apikey_says(*argv):
+    out, err, before = io.StringIO(), io.StringIO(), sys.argv
+    sys.argv = ["bb-apikey"] + list(argv)
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            _apikey.main()
+    finally:
+        sys.argv = before
+    return out.getvalue(), err.getvalue()
+
+
+bbapi.set_enabled(False)
+for _args in (("create", "--label", "made while off", "--scope", "read"), ("list",)):
+    ok("switched off" in _apikey_says(*_args)[1], "bb-apikey %s says the API is switched off" % _args[0])
+bbapi.set_enabled(True)
+ok(_apikey_says("list")[1] == "", "and says nothing while it is on")
+
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))
     for m in XPASS:

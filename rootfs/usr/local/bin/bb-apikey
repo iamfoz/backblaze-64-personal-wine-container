@@ -28,6 +28,13 @@ def when(ts):
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "-"
 
 
+def note_if_off():
+    # stderr, so a script that reads the key or the table sees no extra line.
+    if not bbapi.enabled():
+        print("\nThe API is switched off on the API tab, so /api/v1 answers 404 to every key\n"
+              "until it is switched on again.", file=sys.stderr)
+
+
 def cmd_create(args):
     if args.all:
         scopes = [p for p in bbapi.ORDER if p not in bbapi.RESERVED]
@@ -50,6 +57,7 @@ def cmd_create(args):
     print("Use it as a bearer token:\n")
     print("  curl -H 'Authorization: Bearer %s' \\" % secret)
     print("       http://<host>:<port>/api/v1/status")
+    note_if_off()
     return 0
 
 
@@ -65,6 +73,7 @@ def cmd_list(args):
               % (r["id"], r["state"], ",".join(r["scopes"]), when(r["created"]),
                  when(r["last_used"]),
                  when(r["expires"]) if r["expires"] else "never", r["label"]))
+    note_if_off()
     return 0
 
 

@@ -45,8 +45,8 @@ export PATH="$FX/bin:$PATH"
 
 pass=0; fail=0
 ok() { if eval "$1"; then pass=$((pass+1)); echo "PASS $2"; else fail=$((fail+1)); echo "FAIL $2"; fi; }
-run_watchdog() {   # seconds to let it run
-    WATCHDOG_INTERVAL=1 COOLDOWN_MIN=2 STALL_MIN=1 "$FX/bb-watchdog" > "$FX/out" 2>&1 &
+run_watchdog() {   # seconds to let it run, WATCHDOG_INTERVAL
+    WATCHDOG_INTERVAL="${2:-1}" COOLDOWN_MIN=2 STALL_MIN=1 "$FX/bb-watchdog" > "$FX/out" 2>&1 &
     wd=$!
     sleep "$1"
     kill "$wd" 2>/dev/null; wait "$wd" 2>/dev/null
@@ -95,6 +95,11 @@ echo "30000 40960 28000" > "$FX/fds"
 run_watchdog 4
 ok '[ ! -f "$FX/wine.log" ]' "below the threshold nothing is restarted"
 rm -f "$FX/fds"
+
+# 6. An interval of 0 is the default, not a loop with no pause in it.
+echo "OK" > "$FX/health"
+run_watchdog 1 0
+ok 'grep -q "checking every 300s" "$FX/out"' "WATCHDOG_INTERVAL=0 falls back to 300"
 
 echo "$pass passed, $fail failed"
 [ "$fail" -eq 0 ]

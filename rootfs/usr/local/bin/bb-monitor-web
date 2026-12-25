@@ -18,7 +18,7 @@ Standalone, for testing:
 """
 import argparse, json, os, re, socket, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 # ---- shared data layer ----------------------------------------------------
 # Everything that reads /proc, the cgroups and Backblaze's files lives in
@@ -187,6 +187,9 @@ WARNING_KINDS = (
                   "A drive is ticked in the client but excluded entirely. One warning per drive.", None, False),
 )
 CRITICAL = frozenset(k for k, _, _, _, c in WARNING_KINDS if c)
+# The kinds the health list can hold. A selection warning is raised per drive
+# and travels under the client reading, so it is never in that list.
+HEALTH_KINDS = tuple(k for k, _, _, _, _ in WARNING_KINDS if k != "selection")
 
 
 def warning_kinds():
@@ -3044,11 +3047,16 @@ def summary_text(api):
 def metrics_text(api):
     """Prometheus text exposition of the numbers in the status payload."""
     out = []
+    declared = set()
     def g(name, value, help_, labels=""):
         if value is None:
             return
-        out.append("# HELP bb64_%s %s" % (name, help_))
-        out.append("# TYPE bb64_%s gauge" % name)
+        # The format allows one HELP and one TYPE per name, and a strict parser
+        # refuses the whole reply over a second one.
+        if name not in declared:
+            declared.add(name)
+            out.append("# HELP bb64_%s %s" % (name, help_))
+            out.append("# TYPE bb64_%s gauge" % name)
         out.append("bb64_%s%s %s" % (name, labels, value))
     if not api or not api.get("ok"):
         g("up", 0, "1 when the monitor has a snapshot")
@@ -3092,9 +3100,12 @@ def metrics_text(api):
     # long as that state lasts, and a pager that does that gets ignored. What
     # was dismissed is not hidden, though. health_dismissed reports it, so a
     # dashboard can still show the state and a rule can still be written on it.
-    for k in ("frozen", "filecheck", "stale", "skipped", "licence", "renewal", "lostlock"):
+    #
+    # Two loops, because the format wants every sample of one name together.
+    for k in HEALTH_KINDS:
         g("health_warning", 1 if (k in kinds and k not in gone) else 0,
           "1 while this warning is raised and has not been dismissed", '{kind="%s"}' % k)
+    for k in HEALTH_KINDS:
         g("health_dismissed", 1 if k in gone else 0,
           "1 while this warning is raised and has been dismissed", '{kind="%s"}' % k)
     up = api.get("uploads_today") or {}
@@ -4546,13 +4557,12 @@ class Handler(BaseHTTPRequestHandler):
         # reply is still recognisably the same contract. Unknown names are
         # ignored instead of raising an error, so a consumer built against a
         # newer container does not break on an older one that lacks a field.
-        q = urlsplit(self.path).query
-        m = re.search(r'(?:^|&)fields=([^&]*)', q)
-        if m:
-            want = {f.strip() for f in m.group(1).split(",") if f.strip()}
-            if want:
-                want |= {"schema", "ok", "error"}
-                payload = {k: v for k, v in payload.items() if k in want}
+        # Decoded first: most HTTP libraries send the comma as %2C.
+        asked = parse_qs(urlsplit(self.path).query).get("fields", [])
+        want = {f.strip() for v in asked for f in v.split(",") if f.strip()}
+        if want:
+            want |= {"schema", "ok", "error"}
+            payload = {k: v for k, v in payload.items() if k in want}
         self._json(200, payload)
 
     def _api_client(self):
@@ -4700,6 +4710,10 @@ class Handler(BaseHTTPRequestHandler):
         # to confirm, and every fresh container would be advertising it.
         if not bbapi.live():
             self.send_response(404)
+            # Switched off with a key in hand, a page on an allowed origin has
+            # to be able to read the answer. With no key, nothing extra is sent.
+            if bbapi.active():
+                self._cors(path)
             self.send_header("Content-Length", "0")
             self.end_headers()
             return True
@@ -4723,6 +4737,7 @@ class Handler(BaseHTTPRequestHandler):
             sys.stderr.write("bb-monitor-web: api/v1 auth failed%s\n"
                              % (" for key %s" % kid if kid else ""))
             self.send_response(401)
+            self._cors(path)
             self.send_header("WWW-Authenticate", 'Bearer realm="bb64"')
             self.send_header("Content-Length", "0")
             self.end_headers()
