@@ -1436,7 +1436,13 @@ function quietStateText(st){
   if(st.next_start) return 'Next window: ' + new Date(st.next_start*1000).toLocaleString([], {weekday:'short', hour:'2-digit', minute:'2-digit'}) + '.';
   return st.enabled ? 'No windows yet.' : '';
 }
+// Both this card and the recovery switch are read again every 30 seconds. The
+// flag is set by the first unsaved edit, and while it is set the poll updates
+// the state line only, or it would put the stored values back over the edit.
+var QUIET_DIRTY = false, QUIET_JSON = '';
+function quietEdited(){ QUIET_DIRTY = true; }
 function renderQuiet(d){
+  QUIET_DIRTY = false; QUIET_JSON = JSON.stringify(d.config);
   document.getElementById('quiet-enabled').checked = !!d.config.enabled;
   document.getElementById('windows').innerHTML = (d.config.windows||[]).map(winRow).join('') || '<p class="dim">No windows yet.</p>';
   document.getElementById('quiet-state').textContent = quietStateText(d.state);
@@ -1451,14 +1457,27 @@ function collectQuiet(){
 function loadQuiet(){
   return fetch('manage/quiet', {cache:'no-store'}).then(function(r){ return r.json(); }).then(renderQuiet);
 }
+function pollQuiet(){
+  return fetch('manage/quiet', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(d){
+    // Unchanged is left alone too: a redraw would close a time box in use.
+    if(QUIET_DIRTY || JSON.stringify(d.config) === QUIET_JSON) document.getElementById('quiet-state').textContent = quietStateText(d.state);
+    else renderQuiet(d);
+  });
+}
+['input', 'change'].forEach(function(ev){
+  document.getElementById('windows').addEventListener(ev, quietEdited);
+  document.getElementById('quiet-enabled').addEventListener(ev, quietEdited);
+});
 document.getElementById('win-add').addEventListener('click', function(){
   var box = document.getElementById('windows');
   if(box.querySelector('p')) box.innerHTML = '';
   box.insertAdjacentHTML('beforeend', winRow({days:[0,1,2,3,4]}));
+  quietEdited();
 });
 document.getElementById('windows').addEventListener('click', function(e){
   if(e.target.classList && e.target.classList.contains('win-remove')){
     e.target.closest('.win').remove();
+    quietEdited();
     if(!document.querySelector('#windows .win')) document.getElementById('windows').innerHTML = '<p class="dim">No windows yet.</p>';
   }
 });
@@ -1622,14 +1641,21 @@ function wdStateText(d){
   var run = d.running ? 'watchdog running' : (d.enabled ? 'starting within a minute' : 'watchdog parked');
   return (d.enabled ? 'On' : 'Off') + ', ' + src + ', ' + run + '.';
 }
+var WD_DIRTY = false;    // an unsaved change of the switch, as for quiet hours
 function renderWatchdog(d){
+  WD_DIRTY = false;
   document.getElementById('wd-enabled').checked = !!d.enabled;
+  renderWatchdogState(d);
+}
+function renderWatchdogState(d){
   document.getElementById('wd-state').textContent = wdStateText(d);
   document.getElementById('wd-follow').hidden = d.source !== 'setting';
 }
 function loadWatchdog(){
-  return fetch('manage/watchdog', {cache:'no-store'}).then(function(r){ return r.json(); }).then(renderWatchdog);
+  return fetch('manage/watchdog', {cache:'no-store'}).then(function(r){ return r.json(); })
+    .then(function(d){ (WD_DIRTY ? renderWatchdogState : renderWatchdog)(d); });
 }
+document.getElementById('wd-enabled').addEventListener('change', function(){ WD_DIRTY = true; });
 function postWatchdog(body){
   var err = document.getElementById('wd-err'), msg = document.getElementById('wd-msg');
   err.hidden = true; msg.textContent = '';
@@ -1831,7 +1857,7 @@ loadWine();
 loadMounts();
 loadDoctor();
 loadExclusions();
-setInterval(loadQuiet, 30000);
+setInterval(pollQuiet, 30000);
 setInterval(loadWatchdog, 30000);
 setInterval(loadNotices, 30000);
 </script>

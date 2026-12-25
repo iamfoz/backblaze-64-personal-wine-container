@@ -232,6 +232,9 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 - Importing client settings is much faster. It writes only the settings that differ and reads them
   back once; a full import used to start Wine 48 times. A request whose JSON has the wrong shape is
   also answered with an error now, where the connection used to be dropped.
+- Quiet hours and the automatic recovery switch on the Settings tab keep your changes until you save
+  them. The page read both again every 30 seconds and put the stored values back, so a window you
+  had just added or a switch you had just changed was lost if you did not save in time.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start
