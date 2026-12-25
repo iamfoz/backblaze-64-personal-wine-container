@@ -237,6 +237,27 @@ def client_health(pairs):
     return out
 
 
+def fresh_dismissals(snap):
+    """The snapshot with its dismissed and hidden flags read from the store now.
+
+    The collector works them out once a poll, so a page that asked again right
+    after a dismissal was told the warning still stood, and drew it back.
+    """
+    done, hid = bbdismiss.keys(), bbdismiss.hidden()
+    out = dict(snap)
+    if out.get("health"):
+        out["health"] = [dict(h, dismissed=h["key"] in done and not h["critical"],
+                              hidden=h["key"] in hid and not h["critical"])
+                         for h in out["health"]]
+    client = out.get("client")
+    if client and client.get("selection_notices"):
+        off = "selection" in hid
+        out["client"] = dict(client, selection_notices=[
+            dict(n, dismissed=off or n["key"] in done, hidden=off)
+            for n in client["selection_notices"]])
+    return out
+
+
 def health_entries(pairs):
     """The health list as both the page and the API carry it.
 
@@ -275,6 +296,7 @@ def strip_client_dirs(client):
 # ---- JSON snapshot builder ------------------------------------------------
 def snapshot_to_json(d):
     r = d["rate"]
+    mbit = r * 1048576 * 8 / 1e6
     mem = d["mem"]
     swap = d["swap"]
     lat_ms, lat_host, lat_note = _upload_rtt()
@@ -299,7 +321,8 @@ def snapshot_to_json(d):
         # SI megabits, from the bytes/s figure, because that is the unit a line
         # speed is sold in and it is what summary_text and the timeline use.
         # r is MiB/s, so multiplying it by 8 was 5% high against both of them.
-        "rate_mbit_str": "~%d Mbit/s" % (r * 1048576 * 8 / 1e6),
+        # One decimal on a slow line, where a whole number read 0 for 0.9.
+        "rate_mbit_str": ("~%.1f Mbit/s" if mbit < 9.95 else "~%.0f Mbit/s") % mbit,
         "chunks": d["chunks"],
         "session_str": human(d["sess"]),
         "mem": {"used_str": human(mem[0]), "total_str": human(mem[1]), "pct": round(mem[2], 1),
@@ -518,7 +541,7 @@ PAGE_CSS = """  html{background:var(--bg);}
 # auth_request as the dashboard. Creating a key must never be reachable from the
 # exempted /api/v1/ path, which is why the management calls live under /manage/.
 KEYS_HTML = """<!doctype html>
-<html><head><meta charset="utf-8">
+<html lang="en-GB"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Backblaze 64 API</title>
 <style>
@@ -774,9 +797,12 @@ document.getElementById('create').addEventListener('click', function(){
   });
 });
 document.getElementById('copy').addEventListener('click', function(){
-  var t = document.getElementById('secret').textContent;
-  if(navigator.clipboard) navigator.clipboard.writeText(t);
-  this.textContent = 'Copied';
+  var btn = this, t = document.getElementById('secret').textContent;
+  function done(){ btn.textContent = 'Copied'; setTimeout(function(){ btn.textContent = 'Copy'; }, 1200); }
+  // A browser offers no clipboard to a page served over plain http, and the key
+  // is shown only once, so it says Copied only when the key was copied.
+  if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(t).then(done, function(){ prompt('Copy this:', t); }); }
+  else { prompt('Copy this:', t); }
 });
 document.getElementById('rows').addEventListener('click', function(e){
   // The click may land on the icon inside the button, so find the button.
@@ -823,7 +849,7 @@ load();
 # as /monitor/settings, behind the same login as everything else here, because
 # tokens are entered on this page.
 SETTINGS_HTML = """<!doctype html>
-<html><head><meta charset="utf-8">
+<html lang="en-GB"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Backblaze 64 Settings</title>
 <style>
@@ -1177,10 +1203,10 @@ function csControl(s){
       '> <span>' + esc(s.label) + '</span></label>';
   }
   if(s.type === 'int'){
-    return '<input type="number" class="cs-val" value="' + esc(s.value == null ? '' : s.value) + '">' +
+    return '<input type="number" class="cs-val" aria-label="' + esc(s.label) + '" value="' + esc(s.value == null ? '' : s.value) + '">' +
       (s.unit ? ' <span class="dim">' + esc(s.unit) + '</span>' : '');
   }
-  return '<input type="text" class="cs-val" value="' + esc(s.value == null ? '' : s.value) + '">';
+  return '<input type="text" class="cs-val" aria-label="' + esc(s.label) + '" value="' + esc(s.value == null ? '' : s.value) + '">';
 }
 function csRow(s, limits){
   var extra = CS_EXTRA[s.key] || '';
@@ -1428,13 +1454,15 @@ function winRow(w){
 }
 function quietStateText(st){
   if(!st) return '';
+  // The windows are kept while the switch is off, and none of them does anything.
+  if(!st.enabled) return 'Off.';
   if(st.in_window){
     var until = st.window_end ? new Date(st.window_end*1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : '';
     if(st.override_until) return 'In a window until ' + until + '. Started by hand, so left running until then.';
     return 'In a window until ' + until + (st.active ? '. Paused by quiet hours.' : '.');
   }
   if(st.next_start) return 'Next window: ' + new Date(st.next_start*1000).toLocaleString([], {weekday:'short', hour:'2-digit', minute:'2-digit'}) + '.';
-  return st.enabled ? 'No windows yet.' : '';
+  return 'No windows yet.';
 }
 function renderQuiet(d){
   document.getElementById('quiet-enabled').checked = !!d.config.enabled;
@@ -1840,7 +1868,7 @@ setInterval(loadNotices, 30000);
 # finished, and then the skipped list under it. It is the page to look at when
 # the monitor shows a red band.
 STATUS_HTML = """<!doctype html>
-<html><head><meta charset="utf-8">
+<html lang="en-GB"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Backblaze 64 Status</title>
 <style>
@@ -1920,7 +1948,7 @@ STATUS_HTML = """<!doctype html>
 
 <h2>Last 24 hours</h2>
 <p class="dim" id="tl-none">Nothing recorded yet.</p>
-<ul id="timeline" class="tl" hidden></ul>
+<ul id="timeline" class="tl" tabindex="0" aria-label="Last 24 hours" hidden></ul>
 
 <h2>Skipped files</h2>
 <p class="dim">Files Backblaze has given up on. They are not queued and they are not
@@ -2318,7 +2346,7 @@ setInterval(load, 15000);
 # prints. A line it does not recognise is shown plain, so a change of wording in
 # a tool never hides anything.
 TOOLS_HTML = """<!doctype html>
-<html><head><meta charset="utf-8">
+<html lang="en-GB"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Backblaze 64 Tools</title>
 <style>
@@ -3001,8 +3029,8 @@ def summary_text(api):
     """The status as five lines of plain text, for pasting into a support thread.
     Nothing in it names a file."""
     if not api or not api.get("ok"):
-        return "Backblaze 64 %s: monitor not ready (%s)\n" % (api.get("build") if api else "?",
-                                                              (api or {}).get("error"))
+        # The payload carries no build until there is a sample to go with it.
+        return "Backblaze 64 %s: monitor not ready (%s)\n" % (BUILD_LABEL, (api or {}).get("error"))
     b = api.get("backup") or {}
     lat = api.get("latency") or {}
     rate = api.get("rate_bytes_per_sec") or 0
@@ -3026,8 +3054,10 @@ def summary_text(api):
             # bbdata says "improving" or "worsening". The words the page and the
             # terminal monitor put on screen are "better" and "slower".
             if tr and tr.get("direction") in ("improving", "worsening"):
+                # Rounded to the nearest day, as the page rounds it. The trend is
+                # steady up to a day, so there is never less than one to report.
                 line += " (%dd %s than yesterday)" % (
-                    abs(tr.get("delta_seconds", 0)) // 86400,
+                    (abs(tr.get("delta_seconds", 0)) + 43200) // 86400,
                     "better" if tr["direction"] == "improving" else "slower")
         parts.append(line)
     sc = api.get("scan")
@@ -3107,7 +3137,7 @@ def metrics_text(api):
 
 # ---- HTTP server -----------------------------------------------------------
 INDEX_HTML = """<!doctype html>
-<html><head><meta charset="utf-8">
+<html lang="en-GB"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Backblaze 64 &bull; Upload Monitor</title>
 <link id="favicon" rel="icon" type="image/svg+xml" href="">
@@ -3140,7 +3170,7 @@ INDEX_HTML = """<!doctype html>
        cursor:pointer;}
   /* The panel titles sit 10px above their panel's border, so the top padding
      has to be more than that or the first title lands on the top bar. */
-  main{padding:20px 10px 10px;max-width:1100px;margin:0 auto;}
+  main{padding:20px 10px 10px;width:100%;max-width:1100px;margin:0 auto;}
   .panel{border:1px solid var(--border);border-radius:2px;margin-bottom:12px;padding:10px 14px;
        position:relative;background:var(--panel);transition:background .25s,border-color .25s;}
   .panel > .ptitle{position:absolute;top:-10px;left:14px;background:var(--bg);
@@ -3174,7 +3204,11 @@ INDEX_HTML = """<!doctype html>
     .vgrid .vp{margin-right:6px;}
     .vgrid .track{width:auto;}
   }
-  .stat{white-space:nowrap;}
+  /* No nowrap. A reading moves to a line of its own before it breaks, so it
+     only wraps when it is wider than the screen, and nowrap made the page
+     scroll sideways on a phone instead. */
+  .stat{overflow-wrap:anywhere;}
+  .stat.gauge{flex-wrap:wrap;}
   @media (max-width:560px){
     .srow{gap:2px;}
     .srow-label{flex:1 0 100%;}
@@ -3343,15 +3377,6 @@ INDEX_HTML = """<!doctype html>
     .file-row{display:block;}
     .file-row .track{width:100%;flex:none;}
     .file-row .meta{margin-top:2px;gap:4px 10px;}
-    /* .stat is nowrap, which is right for the short readouts but not for the
-       composition line: five categories on one line is wider than the screen
-       and was what pushed the page sideways at 375px. It carries separators,
-       so it can break at them. */
-    .stat.wraps{white-space:normal;}
-    /* The Backup gauge carries a label, a bar, a percentage and an ETA, which
-       is more than fits on one line here. Let it wrap instead of pushing the
-       page sideways. */
-    .stat.gauge{white-space:normal;flex-wrap:wrap;}
     /* "live, refreshing every 2s" is the least useful thing in the footer */
     #footer-live{display:none;}
     #footer{grid-template-columns:1fr auto;}
@@ -3689,10 +3714,11 @@ function uploadStripHtml(hist){
 // A count in the hundreds of thousands cannot be read at a glance in full, and
 // the status row is meant to be glanced at. One decimal from a million up,
 // because 1.0M and 1.9M are a real difference. None at the thousand mark,
-// because 75k and 75.3k are not. The exact figure lives in the tooltip.
+// because 75k and 75.3k are not. From 999,500, which would round to 1000k, it is
+// 1.0M. The exact figure lives in the tooltip.
 function fmtCount(n){
   if(n == null) return '';
-  if(n >= 1000000) return (n / 1000000).toFixed(1) + 'M';
+  if(n >= 999500) return (n / 1000000).toFixed(1) + 'M';
   if(n >= 1000) return Math.round(n / 1000) + 'k';
   return String(n);
 }
@@ -3718,7 +3744,7 @@ function compositionHtml(c){
   // the browser ever saw it, which would end the JavaScript string in mid-air.
   var tip = esc(c.files.toLocaleString() + ' files in total') + '&#10;' +
             tips.join('&#10;');
-  return '<span class="stat dim wraps" title="' + tip + '">' +
+  return '<span class="stat dim" title="' + tip + '">' +
          esc(fmtCount(c.files)) + ' files: ' + esc(parts.join(' • ')) + '</span>';
 }
 // An estimate says more against yesterday's than on its own, so the gauge
@@ -3789,7 +3815,7 @@ var aboutDone = false, aboutSince = null;
 // The state, and when paused, who paused it and until when. The client's
 // reason code sits in the tooltip for anyone searching Backblaze's help for it.
 function stateHtml(d){
-  var stateCls = d.state==='Transmitting' ? 'good' : (['Scanning','Preparing'].includes(d.state) ? 'warn' : '');
+  var stateCls = d.state==='Transmitting' ? 'good' : (/^(Scanning|Producing|Preparing)/.test(d.state || '') ? 'warn' : '');
   var pl = d.pause_label;
   var tip = pl ? (pl.detail || '') + (pl.code ? ' [' + pl.code + ']' : '') : '';
   return '<span class="stat"' + (tip ? ' title="' + esc(tip) + '"' : '') + '>State: <span class="' + stateCls + '">' +
@@ -3974,7 +4000,6 @@ async function tick(){
     updateFavicon(d.state);
 
     var rateCls = d.rate_mb>=1 ? 'good' : (d.rate_mb>0.05 ? 'warn' : 'bad');
-    var stateCls = d.state==='Transmitting' ? 'good' : (['Scanning','Preparing'].includes(d.state) ? 'warn' : '');
     // Each entry is [key, html]. The key is what the settings dialog switches
     // off, so a row that ends up empty is dropped rather than left as a label
     // with nothing after it.
@@ -4250,8 +4275,9 @@ class Handler(BaseHTTPRequestHandler):
     # HTTP/1.1 so a consumer polling every couple of seconds reuses one
     # connection instead of opening a fresh one each time. This is only safe
     # because every response here carries a Content-Length, including the
-    # bodyless ones. Without it a client waits for a body that never comes and
-    # the reused connection desynchronises.
+    # bodyless ones, and do_POST takes the request's body before it answers.
+    # Without the first a client waits for a body that never comes, and without
+    # the second a body left unread is taken for the next request.
     protocol_version = "HTTP/1.1"
 
     # A keep-alive connection that goes quiet, or one that never sends a request
@@ -4286,6 +4312,34 @@ class Handler(BaseHTTPRequestHandler):
             self._json(413, {"error": "request body too large"})
             return None
         return n
+
+    def _take_body(self):
+        """Read the body into self._raw before anything is answered.
+
+        Many answers never look at the body. A length that is refused is left
+        for _body_length() to answer where the route asks for it, so that what
+        an unauthenticated caller is told does not change, and the connection
+        is closed after it because the body is still on it.
+        """
+        self._raw = b""
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if not 0 <= n <= self.MAX_BODY or self.headers.get("Transfer-Encoding"):
+            self.close_connection = True
+            return
+        try:
+            self._raw = self.rfile.read(n) if n else b""
+        except OSError:
+            self._raw = None         # not JSON, so the route answers 400
+            self.close_connection = True
+
+    def _json_body(self):
+        """The body taken by _take_body(), parsed. ValueError when it is not JSON."""
+        if self._raw is None:
+            raise ValueError("the body did not arrive")
+        return json.loads(self._raw or "{}")
 
     def _cors(self, path):
         """Echo the origin back when it is on the list. Never a wildcard, and
@@ -4504,12 +4558,11 @@ class Handler(BaseHTTPRequestHandler):
         if not bbtools.available(name):
             self._json(503, {"schema": bbapi.SCHEMA, "error": "%s is not present in this image" % name})
             return
-        n = self._body_length()
-        if n is None:
+        if self._body_length() is None:
             return
         try:
-            body = json.loads(self.rfile.read(n) or "{}") if n else {}
-        except (ValueError, OSError):
+            body = self._json_body()
+        except ValueError:
             self._json(400, {"schema": bbapi.SCHEMA, "error": "bad request body"})
             return
         opts = body.get("options") or []
@@ -4572,12 +4625,11 @@ class Handler(BaseHTTPRequestHandler):
             self._json(503, {"schema": bbapi.SCHEMA,
                              "error": "bzcli is not present in this image"})
             return
-        n = self._body_length()
-        if n is None:
+        if self._body_length() is None:
             return
         try:
-            body = json.loads(self.rfile.read(n) or "{}") if n else {}
-        except (ValueError, OSError):
+            body = self._json_body()
+        except ValueError:
             self._json(400, {"schema": bbapi.SCHEMA, "error": "bad request body"})
             return
         key = str(body.get("key") or "").strip()
@@ -4866,6 +4918,7 @@ class Handler(BaseHTTPRequestHandler):
             # /manage/skipped name answers the same, for anything that kept it.
             with _lock:
                 snap = _latest
+            snap = fresh_dismissals(snap)
             self._json(200, {"schema": bbapi.SCHEMA,
                              "ok": snap.get("ok", False), "error": snap.get("error"),
                              "state": snap.get("state"), "clock": snap.get("clock"),
@@ -4891,6 +4944,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urlsplit(self.path).path
+        self._take_body()
         # Key auth, so no same-origin guard here. That guard exists for /manage/,
         # which rides the browser session a cross-site post could borrow.
         if self._api_v1("POST", path):
@@ -4902,12 +4956,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         if not self._guard():
             return
-        n = self._body_length()
-        if n is None:
+        if self._body_length() is None:
             return
         try:
-            body = json.loads(self.rfile.read(n) or "{}") if n else {}
-        except (ValueError, OSError):
+            body = self._json_body()
+        except ValueError:
             self._json(400, {"error": "bad request body"})
             return
 
@@ -5262,7 +5315,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/status":
             with _lock:
-                payload = json.dumps(_latest).encode("utf-8")
+                snap = _latest
+            payload = json.dumps(fresh_dismissals(snap)).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))

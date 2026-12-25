@@ -1757,6 +1757,210 @@ except ValueError as exc:
     ok(bbquiet.load() == _before, "a bad value refuses the whole file before anything is written: %s" % exc)
 bbconfig.available = _avail_before
 
+
+# ---- faults on the monitor's pages --------------------------------------------------
+_PAGES = ("KEYS_HTML", "SETTINGS_HTML", "STATUS_HTML", "TOOLS_HTML", "INDEX_HTML")
+_shell = {n: open(os.path.join(BETA, "..", "..", "opt", "bb-shell", n), encoding="utf-8").read()
+          for n in ("index.html", "starting.html")}
+for _name, _page in [(n, getattr(bbweb, n)) for n in _PAGES] + sorted(_shell.items()):
+    ok('<html lang="en-GB">' in _page, "%s says which language it is in" % _name)
+ok(re.search(r'<ul id="timeline"[^>]* tabindex="0"[^>]* aria-label="', bbweb.STATUS_HTML),
+   "the timeline, which scrolls, can be reached from the keyboard and has a name")
+# Auto margins stop a flex item stretching, so it took the width of its longest line.
+ok(re.search(r"\n  main\{[^}]*width:100%;[^}]*margin:0 auto", bbweb.INDEX_HTML),
+   "the Monitor's main element takes the width of the screen, not of its contents")
+ok(not re.search(r"\.stat\{[^}]*nowrap", bbweb.INDEX_HTML), "a reading wider than the screen wraps")
+
+
+def _js(page, names, body):
+    """What `body` returns in node, with the page's own functions in scope."""
+    src = ""
+    for name in names:
+        m = re.search(r"^function %s\((?:[^\n]*\}$|.*?^\}$)" % name, page, re.S | re.M)
+        src += m.group(0) + "\n"
+    r = subprocess.run(["node", "-e", src + "console.log(JSON.stringify((function(){%s})()));" % body],
+                       capture_output=True, text=True, timeout=60)
+    return json.loads(r.stdout) if r.returncode == 0 else r.stderr
+
+
+if shutil.which("node"):
+    _boxes = _js(bbweb.SETTINGS_HTML, ["esc", "csControl"],
+                 "return ['int', 'text'].map(function(t){ return csControl({type: t, label: 'Threads \"x\"', value: 4}); });")
+    ok(all(' aria-label="Threads &quot;x&quot;"' in b for b in _boxes),
+       "a number box and a text box for a client setting are labelled (%s)" % _boxes)
+    _off = _js(bbweb.SETTINGS_HTML, ["quietStateText"],
+               "return [{in_window: true, window_end: 1789000000}, {next_start: 1789000000}, {}].map(quietStateText);")
+    ok(_off == ["Off."] * 3, "quiet hours that are switched off say so, whatever windows are kept (%r)" % _off)
+    _on = _js(bbweb.SETTINGS_HTML, ["quietStateText"],
+              "return [{enabled: true, in_window: true, window_end: 1789000000}, "
+              "{enabled: true, next_start: 1789000000}, {enabled: true}].map(quietStateText);")
+    ok(_on[0].startswith("In a window until ") and _on[1].startswith("Next window: ") and _on[2] == "No windows yet.",
+       "quiet hours that are on still describe the window (%r)" % _on)
+    _counts = _js(bbweb.INDEX_HTML, ["fmtCount"], "return [999, 75300, 999499, 999500, 999999, 1000000].map(fmtCount);")
+    ok(_counts == ["999", "75k", "999k", "1.0M", "1.0M", "1.0M"],
+       "a count just under a million is not printed as 1000k (%r)" % _counts)
+    _states = _js(bbweb.INDEX_HTML, ["esc", "stateHtml"],
+                  "return ['Producing file lists', 'Scanning', 'Preparing', 'Transmitting', 'Idle'].map("
+                  "function(s){ return stateHtml({state: s}).match(/State: <span class=\"(\\w*)\"/)[1]; });")
+    ok(_states == ["warn", "warn", "warn", "good", ""], "a scan takes the warning colour under the client's name for it (%r)" % _states)
+
+    # The Copy button beside a new key, with no clipboard, one that refuses, and one that works.
+    _click = re.search(r"document\.getElementById\('copy'\)\.addEventListener\('click', function\(\)\{\n(.*?)\n\}\);",
+                       bbweb.KEYS_HTML, re.S).group(1)
+    _copied = subprocess.run(["node", "-e", """
+var click = new Function('navigator', 'document', 'prompt', 'setTimeout', %s);
+var out = [];
+function run(clip){
+  var btn = {textContent: 'Copy'}, asked = null;
+  click.call(btn, {clipboard: clip}, {getElementById: function(){ return {textContent: 'bb64_key'}; }},
+             function(m, t){ asked = t; }, function(){});
+  return new Promise(function(ok){ setTimeout(function(){ out.push([btn.textContent, asked]); ok(); }, 10); });
+}
+process.on('unhandledRejection', function(){});
+run(undefined).then(function(){ return run({writeText: function(){ return Promise.reject(new Error('no')); }}); })
+  .then(function(){ return run({writeText: function(){ return Promise.resolve(); }}); })
+  .then(function(){ console.log(JSON.stringify(out)); });
+""" % json.dumps(_click)], capture_output=True, text=True, timeout=60)
+    ok(_copied.stdout.strip() == '[["Copy","bb64_key"],["Copy","bb64_key"],["Copied",null]]',
+       "a new key's Copy button says Copied only when it was copied, and offers the key otherwise (%s)"
+       % (_copied.stdout.strip() or _copied.stderr))
+else:
+    print("SKIP the pages' functions (node is not installed)")
+
+# The terminal monitor colours the state by the same names.
+_tm = open(os.path.join(BETA, "bin", "bb-monitor"), encoding="utf-8").read()
+_scol = re.search(r"scol=(.+)", _tm).group(1)
+ok([eval(_scol, {"GOOD": "good", "WARN": "warn", "NORM": "", "stt": s})
+    for s in ("Producing file lists", "Scanning", "Preparing", "Transmitting", "Idle")]
+   == ["warn", "warn", "warn", "good", ""], "the terminal monitor gives a scan the warning colour too")
+
+
+def _mbit_str(rate):
+    return bbweb.snapshot_to_json({
+        "rate": rate, "mem": None, "swap": None, "files": [], "recent": [], "threads": 1, "state": "Idle",
+        "chunks": 0, "sess": 0})["rate_mbit_str"]
+
+
+ok([_mbit_str(r) for r in (0, 0.11, 1.18, 1.19, 11.9)]
+   == ["~0.0 Mbit/s", "~0.9 Mbit/s", "~9.9 Mbit/s", "~10 Mbit/s", "~100 Mbit/s"],
+   "a slow line's rate keeps a decimal (%r)" % [_mbit_str(r) for r in (0, 0.11, 1.18, 1.19, 11.9)])
+
+for _api_in in (None, {"ok": False, "error": "warming up"}):
+    _txt = bbweb.summary_text(_api_in)
+    ok(_txt.startswith("Backblaze 64 %s: monitor not ready" % bbweb.BUILD_LABEL),
+       "the summary names the build before there is a sample (%r)" % _txt)
+_txt = bbweb.summary_text({"ok": True, "build": "x", "backup": {"pct": 1, "total_bytes": 10 ** 12, "eta_date": "1 Jan 2027"},
+                           "eta_trend": {"direction": "improving", "delta_seconds": -int(1.9 * 86400)}})
+ok("(2d better than yesterday)" in _txt, "the summary rounds the change in the estimate as the page does")
+
+# Requests over a real socket, because what is tested is the connection.
+import http.client, socket
+from http.server import ThreadingHTTPServer
+
+_srv = ThreadingHTTPServer(("127.0.0.1", 0), bbweb.Handler)
+threading.Thread(target=_srv.serve_forever, daemon=True).start()
+_keep = (bbweb._latest, bbweb.bbctl.run, bbweb.bbctl.available, bbweb.bbreport.available)
+bbweb.bbctl.run = lambda name: (True, "done")
+bbweb.bbctl.available = lambda: True
+bbweb.bbreport.available = lambda: False
+bbapi.set_enabled(True)
+_, _all = bbapi.create("connection", ["read", "control", "report"])
+
+
+def _two(path, headers, body=b'{"x":1}'):
+    """The status of a POST and of a second request sent on the same connection."""
+    c = http.client.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=10)
+    try:
+        c.request("POST", path, body, headers)
+        r = c.getresponse()
+        r.read()
+        first, sock = r.status, c.sock
+        c.request("GET", "/api/v1/key", headers={"Authorization": "Bearer " + _all})
+        r = c.getresponse()
+        r.read()
+        return first, r.status, c.sock is sock and sock is not None
+    except (OSError, http.client.HTTPException) as exc:
+        return repr(exc)
+    finally:
+        c.close()
+
+
+_bearer = {"Authorization": "Bearer " + _all}
+for _path, _hdr, _want in (("/api/v1/control/pause", _bearer, 200), ("/api/v1/report", _bearer, 503),
+                           ("/api/v1/control/pause", {}, 401), ("/api/v1/none", _bearer, 404),
+                           ("/none", {}, 404), ("/manage/keys", {}, 403),
+                           ("/manage/keys", {"X-Requested-With": "bb64"}, 400)):
+    _got = _two(_path, _hdr)
+    ok(_got == (_want, 200, True), "after a %d from %s the same connection takes another request (%r)" % (_want, _path, _got))
+
+
+def _raw(head, body=b""):
+    """Everything the service sends back, for a request it should hang up after."""
+    with socket.create_connection(_srv.server_address, timeout=10) as s:
+        s.sendall(head.encode() + b"\r\nHost: x\r\n\r\n" + body)
+        out = b""
+        try:
+            while True:
+                got = s.recv(65536)
+                if not got:
+                    return out
+                out += got
+        except OSError as exc:
+            return out + repr(exc).encode()
+
+
+for _head, _want in (("POST /none HTTP/1.1\r\nContent-Length: 9000000", 404),
+                     ("POST /none HTTP/1.1\r\nTransfer-Encoding: chunked", 404),
+                     ("POST /manage/keys HTTP/1.1\r\nX-Requested-With: bb64\r\nContent-Length: -1", 413),
+                     ("POST /manage/keys HTTP/1.1\r\nX-Requested-With: bb64\r\nContent-Length: x", 400)):
+    _got = _raw(_head)
+    ok(_got.startswith(b"HTTP/1.1 %d " % _want) and _got.count(b"HTTP/1.1 ") == 1 and b"timed out" not in _got,
+       "a body that is not read closes the connection after the %d (%s)" % (_want, _head.split("\r\n")[-1]))
+
+
+def _ask(method, path, body=None):
+    c = http.client.HTTPConnection("127.0.0.1", _srv.server_address[1], timeout=10)
+    try:
+        c.request(method, path, json.dumps(body) if body is not None else None, {"X-Requested-With": "bb64"})
+        return json.loads(c.getresponse().read())
+    finally:
+        c.close()
+
+
+# A dismissal shows in the next answer and does not wait for the next poll. The
+# snapshot here is never rebuilt, so nothing but the request can bring it up to date.
+bbdismiss.reset()
+bbdismiss.set_hidden([])
+_warn = {"dismissed": False, "hidden": False}
+bbweb._latest = {
+    "ok": True, "health": [dict(_warn, kind="skipped", key="skipped", text="3 files skipped", critical=False),
+                           dict(_warn, kind="frozen", key="frozen", text="Safety freeze", critical=True)],
+    "client": {"selection_notices": [dict(_warn, key="selection:%s:\\" % d, drive="%s:\\" % d, critical=False)
+                                     for d in "DE"]}}
+_before = json.dumps(bbweb._latest)
+_ask("POST", "/manage/notices/dismiss", {"key": "skipped", "text": "3 files skipped"})
+_ask("POST", "/manage/notices/dismiss", {"key": "selection:D:\\", "text": "D"})
+bbdismiss.dismiss("frozen", "from before it was refused")
+for _path in ("/manage/status", "/api/status"):
+    _j = _ask("GET", _path)
+    ok([h["dismissed"] for h in _j["health"]] == [True, False],
+       "%s: a dismissed warning is marked at once, and a critical one never is" % _path)
+    ok([n["dismissed"] for n in _j["client"]["selection_notices"]] == [True, False],
+       "%s: so is a dismissed drive, and only that one" % _path)
+bbdismiss.set_hidden(["selection"])
+ok(all(n["dismissed"] and n["hidden"] for n in _ask("GET", "/manage/status")["client"]["selection_notices"]),
+   "a kind that is switched off is off for every drive at once")
+bbdismiss.set_hidden([])
+bbdismiss.reset()
+ok(not any(h["dismissed"] for h in _ask("GET", "/manage/status")["health"]), "and a reset brings them back at once")
+ok(json.dumps(bbweb._latest) == _before, "the snapshot itself is left as it was")
+bbweb._latest = {"ok": False, "error": "warming up"}
+ok(_ask("GET", "/api/status") == bbweb._latest and _ask("GET", "/manage/status")["health"] == [],
+   "a snapshot with no warnings in it is served as it is")
+bbweb._latest, bbweb.bbctl.run, bbweb.bbctl.available, bbweb.bbreport.available = _keep
+_srv.shutdown()
+_srv.server_close()
+
 if XPASS:
     print("%d expected failures now pass and should become plain assertions:" % len(XPASS))
     for m in XPASS:
