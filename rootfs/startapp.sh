@@ -387,7 +387,13 @@ ensure_bzserv() {
     fi
 }
 
+# Before the first sign-in there is no service to start, so the watch waits for
+# one. Trying anyway put a failure in the logs every five minutes for ever.
 watch_bzserv() {
+    if install_unfinished; then
+        log_message "SERVICE: the client is not signed in yet - bzserv is started once it is"
+        while install_unfinished; do sleep 60; done
+    fi
     ensure_bzserv
     while true; do
         sleep 300

@@ -95,5 +95,39 @@ is "an account but no version file: the client only" "$(start)" "client "
 signed_in 10.0.4.1081; rm "$BZ/bzinfo.xml"
 is "a version file but no account: the client only" "$(start)" "client "
 
+# The service watch, with sleep standing in for the time that passes. It ends the
+# watch after ten naps, and SIGN_IN_AT makes the account appear after that many.
+{
+    grep -E '^(local_version_file|account_file)=' "$SRC"
+    awk '/^service_event\(\)/{on=1} /^start_app\(\)/{on=0} on{print}
+         /^install_unfinished\(\)/{fn=1} fn{print} fn && /^}/{fn=0}' "$SRC"
+    cat <<'EOS'
+log_message(){ echo "$1" >> "$log_file"; }
+bb_record(){ echo "$2" >> "$FX/recovery"; }
+wine_bounded(){ echo "$2 $3 $4" >> "$FX/calls"; }
+bzserv_running(){ return 1; }
+naps=0
+sleep(){
+    naps=$((naps + 1)); [ "$naps" -le 10 ] || exit 0
+    [ "$naps" != "${SIGN_IN_AT:-}" ] || echo '<bzinfo/>' > "$account_file"
+}
+watch_bzserv
+EOS
+} > "$FX/watch.sh"
+watch(){   # [VAR=value]: ten naps of the watch; prints how often it started the service
+    rm -f "$FX/calls" "$FX/recovery" "$FX/log"; touch "$FX/calls" "$FX/recovery" "$FX/log"
+    env -i PATH="$PATH" FX="$FX" WINEPREFIX="$FX/wine/" log_file="$FX/log" "$@" bash "$FX/watch.sh" >/dev/null 2>&1
+    grep -c '^net start' "$FX/calls"
+}
+new_folder; mkdir -p "$BZ/bzreports"
+is "not signed in: the watch leaves the service alone" "$(watch)" 0
+is "and records no failures" "$(grep -c . "$FX/recovery")" 0
+is "and says why once" "$(grep -c 'not signed in yet' "$FX/log")" 1
+is "signed in later: the watch starts the service" "$([ "$(watch SIGN_IN_AT=3)" -gt 0 ] && echo yes)" yes
+is "signed in from the start: the watch starts the service" "$([ "$(watch)" -gt 0 ] && echo yes)" yes
+is "and records it" "$(grep -c 'starting it' "$FX/recovery" | sed 's/[1-9][0-9]*/some/')" some
+rm "$BZ/bzinfo.xml"; echo 10.0.1.1069 > "$BZ/bzreports/bzserv_version.txt"
+is "a version file but no account: the watch starts the service" "$([ "$(watch)" -gt 0 ] && echo yes)" yes
+
 echo "$FAILED failures"
 exit $(( FAILED > 0 ? 1 : 0 ))

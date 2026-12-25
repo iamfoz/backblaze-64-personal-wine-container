@@ -262,6 +262,9 @@ if [ -f "${BBDIR}/bzserv.exe" ]; then
     if proc_match "bzbui.exe"; then
         if proc_match "bzserv.exe"; then
             OK "the Backblaze service (bzserv) is running"
+        elif [ ! -e "${BZ}/bzinfo.xml" ] && [ ! -e "$vf" ]; then
+            # The same test as install_unfinished in startapp.sh.
+            INFO "the Backblaze service (bzserv) is not running, as expected before the first sign-in"
         elif [ "$FIX" = 1 ]; then
             # Bounded: a Wine helper can hang on start-up, and the doctor must
             # not sit behind it the way the service watch once did.

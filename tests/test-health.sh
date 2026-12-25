@@ -178,7 +178,16 @@ ok "OK" "$(run)" "a stale sub_threads wait above the last line is not a hang"
 # 22. DOWN: the GUI has been up past the grace window and bzserv is gone
 #     (bzserv exit 1067 on 2026-09-20, unnoticed for six hours)
 mkproc "bzbui.exe -noquiet"; procage 100 600; echo "line" > "$LOGF"
+echo '<bzinfo/>' > "$BZ/bzinfo.xml"
 ok "DOWN" "$(run)" "GUI up 10m with no bzserv = DOWN"
+
+# 22b. with neither the account nor the version file nobody has signed in yet,
+#      and there is no service to be down. One of the two is enough for DOWN.
+rm "$BZ/bzinfo.xml"
+ok "OK" "$(run)" "GUI up 10m with no bzserv before the first sign-in is healthy"
+mkdir -p "$BZ/bzreports"; echo 10.0.1.1069 > "$BZ/bzreports/bzserv_version.txt"
+ok "DOWN" "$(run)" "a version file but no account = DOWN"
+rm "$BZ/bzreports/bzserv_version.txt"; echo '<bzinfo/>' > "$BZ/bzinfo.xml"
 
 # 23. a GUI younger than the grace window is still starting the service
 procage 100 60

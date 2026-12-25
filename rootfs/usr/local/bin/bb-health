@@ -55,7 +55,8 @@ BB-HEALTH [--version]
 
 Displays one of:
 
-  OK           Nothing is wrong.  An idle or newly installed container is OK.
+  OK           Nothing is wrong.  An idle or newly installed container is OK,
+               and so is one where nobody has signed in yet.
   HANG         A backup pass is stuck on its chunk uploads.
   DOWN         The Backblaze service, bzserv, is not running.
   WEDGE        A stale four-hour lock is blocking every pass.
@@ -100,6 +101,10 @@ proc_match() {
     done
     return 1
 }
+
+# Whether an account was ever signed in: the reverse of install_unfinished in
+# startapp.sh, and one of the two files is enough here for the same reason.
+signed_in() { [ -e "${BZ}/bzinfo.xml" ] || [ -e "${BZ}/bzreports/bzserv_version.txt" ]; }
 
 newest_log() { ls -t "${TLOG}"/*.log 2>/dev/null | head -1; }
 
@@ -185,7 +190,8 @@ fi
 # startapp launches bzbui.exe, so its age is how long the container has
 # been trying. An unreadable age must not read as DOWN: the verdict turns the
 # health check red and the container's recovery starts the service.
-if proc_match bzbui.exe && ! proc_match bzserv.exe; then
+# A client nobody has signed in to has no service to start, so that is not DOWN.
+if signed_in && proc_match bzbui.exe && ! proc_match bzserv.exe; then
     gui_age="$(oldest_proc_min bzbui.exe "")"
     if [ -n "$gui_age" ] && [ "$gui_age" -ge "$SERVICE_GRACE_MIN" ]; then
         echo "DOWN the Backblaze service (bzserv) is not running, so no backup pass can start"
