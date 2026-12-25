@@ -142,6 +142,10 @@ def in_window(conf, now=None):
                 continue
             start = _at(d, s)
             end = _at(d if e > s else d + day, e)
+            # A start inside the hour skipped in spring resolves an hour later,
+            # which can be at or past the end. The window then keeps its length.
+            if end <= start:
+                end = start + ((e - s) % 1440) * 60
             if start <= now < end:
                 return w, start, end
         for ahead in range(0, 8):

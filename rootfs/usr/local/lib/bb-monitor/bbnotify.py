@@ -388,11 +388,11 @@ def _run_health():
         p = subprocess.run([BB_HEALTH], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, timeout=30)
         line = (p.stdout or b"").decode("utf-8", "replace").strip().splitlines()
-        v = line[0] if line else None
     except (OSError, subprocess.TimeoutExpired):
-        v = None
-    with _lock:
-        _health["verdict"] = v
+        return                    # no answer, so the last one stands
+    if line:
+        with _lock:
+            _health["verdict"] = line[0]
 
 
 def conditions(api, health=None):
@@ -405,6 +405,7 @@ def conditions(api, health=None):
         "frozen": "frozen" in kinds,
         "skipped_total": int(sk.get("total") or 0),
         "stale": "stale" in kinds,
+        "lostlock": "lostlock" in kinds,
         "scanstop": "scanstop" in kinds,
         "stalled": hv.startswith("HANG") or hv.startswith("WEDGE") or hv.startswith("DOWN"),
         "client_paused": bool(api.get("paused")) and pl.get("who") == "client",
@@ -438,8 +439,13 @@ def observe(api, conf=None, deliver=None, now=None):
     cur_flags = {
         "frozen": cur["frozen"], "skipped": cur["skipped_total"] >= thr,
         "stale": cur["stale"], "stalled": cur["stalled"], "scanstop": cur["scanstop"],
+        "lostlock": cur["lostlock"],
         "client_paused": cur["client_paused"], "completion": cur["completion"],
     }
+    # bb-health runs beside the poll loop, so the first poll after a restart has
+    # no verdict yet. That is not an OK, so a stall on record stands until one comes.
+    if cur["health_line"] is None:
+        cur_flags["stalled"] = bool((prev or {}).get("stalled"))
     if prev is not None:
         labels = {k: (l, d, c) for k, l, d, c in EVENTS}
         for key, on in cur_flags.items():
@@ -449,7 +455,7 @@ def observe(api, conf=None, deliver=None, now=None):
             if on and not was:
                 fired.append((key, labels[key][0], _message(key, cur, api)))
             elif was and not on and labels[key][2]:
-                fired.append((key, labels[key][0] + " cleared", _cleared(key, cur)))
+                fired.append((key, labels[key][0] + " cleared", _cleared(key, cur, thr)))
         if conf["events"].get("milestone"):
             seen = set(prev.get("milestones") or [])
             for m in (api.get("milestones") or []):
@@ -499,6 +505,12 @@ def _message(key, cur, api):
     if key == "stale":
         d = api.get("last_backup_days")
         return "No completed backup for %s days." % (int(d) if d is not None else "several")
+    if key == "lostlock":
+        return ("Every backup pass is losing the client's four-hour lock, so none of them completes, "
+                "even though large files may still be uploading. Run bb-doctor for what to do.")
+    if key == "scanstop":
+        return ("The scanner cannot open a directory, so that disk's file list stops there and files "
+                "after it are not backed up. Run bb-doctor to see which.")
     if key == "stalled":
         return "bb-health: %s" % (cur["health_line"] or "stall")
     if key == "client_paused":
@@ -513,10 +525,17 @@ def _message(key, cur, api):
     return key
 
 
-def _cleared(key, cur):
+def _cleared(key, cur, threshold):
+    # The event ends when the count is under the threshold, which is not always none.
+    if key == "skipped" and cur["skipped_total"]:
+        n = cur["skipped_total"]
+        return "%d file%s still skipped, below your threshold of %d." % (
+            n, " is" if n == 1 else "s are", threshold)
     return {"frozen": "The backup is no longer frozen.",
             "skipped": "No files are skipped any more.",
             "stale": "A backup pass has completed.",
+            "lostlock": "Backup passes are getting past the four-hour lock again.",
+            "scanstop": "The scanner no longer stops at a directory it cannot open.",
             "stalled": "bb-health reports OK again.",
             "client_paused": "The client has resumed."}.get(key, key + " cleared")
 

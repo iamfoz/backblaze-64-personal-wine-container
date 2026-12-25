@@ -694,6 +694,7 @@ def _tb1(done):
         os.unlink(bbdata.MILESTONES_MARK)
     except OSError:
         pass
+    bbdata.milestones({"total": TIB * 4, "done": 1, "pct": 0.0})     # seen before it got there
     got = bbdata.milestones({"total": TIB * 4, "done": done, "pct": 10.0}) or []
     return "tb1" in [m["key"] for m in got]
 
@@ -705,6 +706,51 @@ ok(_tb1(10 ** 12) is False,
 ok(bbdata.human(TIB) == "1.0 TB", "human() agrees on where a terabyte starts")
 ok(bbdata.milestones({"total": 0, "done": 0}) is None,
    "no totals means no judgement, as completion() also demands")
+
+# A backup that was past these before the container first looked at it, an old
+# one adopted by a new container for example, used to announce all of them as new.
+bbdata.DONE_MARK = os.path.join(FIX, "first-backup-done")
+_rpts_before, bbdata.RPTS = bbdata.RPTS, os.path.join(FIX, "first-backup-rpts")
+os.makedirs(bbdata.RPTS)
+with open(bbdata.RPTS + "/bzstat_firstbackupfirstfileuploadedmillis.txt", "w") as fh:
+    fh.write("%d" % ((time.time() - 800 * 86400) * 1000))
+
+
+def _at_done(pct, total=TIB * 5):
+    done = int(total * pct / 100.0)
+    b = {"total": total, "done": done, "pct": pct}
+    return bbdata.completion(b), [m["key"] for m in bbdata.milestones(b) or []]
+
+
+def _unmarked(content=None):
+    for p in (bbdata.DONE_MARK, bbdata.MILESTONES_MARK):
+        if os.path.exists(p):
+            os.unlink(p)
+        if content is not None:
+            open(p, "w").write(content)
+
+
+try:
+    _unmarked()
+    ok(_at_done(100.0) == (None, []), "a backup finished before it was first seen announces nothing")
+    ok(_at_done(100.0) == (None, []), "nor on the next poll")
+    ok(_at_done(60.0) == (None, []) and _at_done(100.0) == (None, []), "nor when new files take it back over the line")
+    _unmarked("")
+    ok(_at_done(100.0)[1] == [], "an emptied milestone record does not replay them")
+    _unmarked()
+    ok(_at_done(30.0, TIB * 3) == (None, []), "a first look part way announces nothing already passed")
+    ok(_at_done(55.0, TIB * 3) == (None, ["pct50", "tb1"]), "and what is passed after that is announced")
+    _c, _m = _at_done(99.0, TIB * 3)
+    ok(_c is not None and _c["days"] == 800 and "pct75" in _m, "the finish is announced once it has been seen coming")
+    ok(_at_done(99.0, TIB * 3)[0] == _c, "and stays up while it is fresh")
+    _unmarked()
+    ok(_at_done(0.0) == (None, []) and _at_done(100.0) == (None, []),
+       "a total with nothing done yet, as a client still counting gives, is not a look at the backup")
+    _unmarked()
+    open(bbdata.MILESTONES_MARK, "w").write('{"pct25": 1700000000}')
+    ok(_at_done(55.0)[1] == ["pct50", "tb1"], "a record from an earlier build counts as having looked")
+finally:
+    bbdata.RPTS = _rpts_before
 
 # One physical rate, two branches: the measured one divides bytes by seconds, the
 # fallback is handed the client's kbit figure. Dividing by 8192 rather than
@@ -771,6 +817,14 @@ try:
     w, start, end = bbquiet.in_window(CONF, _local(2026, 10, 25, 5, 0))
     ok(w is not None and _wall(end) == "2026-10-25 07:00",
        "a window running through the repeated hour still ends at 07:00")
+    # 01:30 does not exist on 29 March and resolves to 02:30, which was also the
+    # end, so the window was never entered.
+    GAP = {"windows": [dict(DAILY, start="01:30", end="02:30")]}
+    w, start, end = bbquiet.in_window(GAP, _local(2026, 3, 29, 3, 0))
+    ok(w is not None and end - start == 3600, "a window starting in the skipped hour still runs, for its usual hour")
+    ok(bbquiet.in_window(GAP, _local(2026, 3, 29, 4, 0))[0] is None, "and ends")
+    w, start, end = bbquiet.in_window(GAP, _local(2026, 3, 30, 2, 0))
+    ok(w is not None and _wall(end) == "2026-03-30 02:30", "and keeps to the clock the night after")
 finally:
     if _tz_before is None:
         os.environ.pop("TZ", None)
@@ -1595,6 +1649,69 @@ ok(bbnotify.observe(_api(False, client=None), NCONF, deliver=lambda *a: None) ==
    "a reading without a version is not a change")
 ok(bbnotify.observe(_api(False, client="10.0.3.1075"), NCONF, deliver=lambda *a: None) == [],
    "and the recorded version survives it")
+
+
+
+def _events(*seen):
+    """What each payload fires, from a baseline of nothing wrong. Each item is
+    (payload changes, bb-health's verdict, skipped threshold)."""
+    bbnotify._state_mem.clear()
+    if os.path.exists(bbnotify.STATE):
+        os.unlink(bbnotify.STATE)
+    out = []
+    before = bbnotify.health_verdict, bbnotify.BB_HEALTH
+    bbnotify.BB_HEALTH = __file__           # only has to exist
+    try:
+        for api, verdict, thr in (({}, "OK", 1),) + seen:
+            bbnotify.health_verdict = lambda: verdict
+            out.append([(t, m) for _, t, m in bbnotify.observe(
+                dict(_api(False), **api), dict(NCONF, skipped_threshold=thr), deliver=lambda *a: None)])
+    finally:
+        bbnotify.health_verdict, bbnotify.BB_HEALTH = before
+    return out[1:]
+
+
+# bb-health answers a moment after the first poll, so a restart during a stall
+# used to say it had cleared and then raise it again.
+_got = _events(({}, "HANG 25 min", 1), ({}, None, 1), ({}, "HANG 26 min", 1), ({}, None, 1), ({}, "OK", 1))
+ok([[t for t, _ in g] for g in _got] == [["Backup stalled"], [], [], [], ["Backup stalled cleared"]],
+   "a missing bb-health verdict neither clears nor repeats a stall: %r" % _got)
+_health_before, _run_before = (bbnotify.BB_HEALTH, dict(bbnotify._health)), bbnotify.subprocess.run
+try:
+    bbnotify._health["verdict"] = "HANG 25 min"
+    bbnotify.BB_HEALTH = os.path.join(FIX, "no-such-bb-health")
+    bbnotify._run_health()
+    ok(bbnotify._health["verdict"] == "HANG 25 min", "a bb-health that cannot be run leaves the last verdict standing")
+
+    def _timeout(*a, **kw):
+        raise subprocess.TimeoutExpired("bb-health", 30)
+    bbnotify.subprocess.run = _timeout
+    bbnotify._run_health()
+    ok(bbnotify._health["verdict"] == "HANG 25 min", "and so does one that takes too long")
+finally:
+    bbnotify.subprocess.run = _run_before
+    bbnotify.BB_HEALTH = _health_before[0]
+    bbnotify._health.update(_health_before[1])
+
+# Every event the page offers as clearing has to be able to fire, and to say
+# something. The lock one never fired, and the scan one's text was its key.
+_kind = lambda k: {"health": [{"kind": k}]}
+for _k, _word in (("lostlock", "four-hour lock"), ("scanstop", "directory"), ("stale", "completed"), ("frozen", "frozen")):
+    _on, _off = _events((_kind(_k), "OK", 1), ({}, "OK", 1))
+    ok(len(_on) == 1 and _word in _on[0][1], "%s fires with a sentence: %r" % (_k, _on))
+    ok(len(_off) == 1 and _off[0][0].endswith(" cleared") and _word in _off[0][1], "and clears with one: %r" % _off)
+
+_sk = lambda n: {"skipped_files": {"total": n}}
+_got = _events((_sk(10), "OK", 5), (_sk(4), "OK", 5), (_sk(10), "OK", 5), (_sk(10), "OK", 50),
+               (_sk(10), "OK", 5), (_sk(1), "OK", 5), (_sk(10), "OK", 5), (_sk(0), "OK", 5))
+ok([g[0][1] for g in _got[1::2]] == ["4 files are still skipped, below your threshold of 5.",
+                                     "10 files are still skipped, below your threshold of 50.",
+                                     "1 file is still skipped, below your threshold of 5.",
+                                     "No files are skipped any more."],
+   "the end of the skipped-files event says how many are left: %r" % _got[1::2])
+bbnotify._state_mem.clear()
+os.unlink(bbnotify.STATE)
+bbnotify.observe(_api(False, client="10.0.3.1075"), NCONF, deliver=lambda *a: None)
 
 # Nothing that names a file may leave the container, whatever the payload holds.
 msg = bbnotify._message("skipped", {"skipped_total": 120},
