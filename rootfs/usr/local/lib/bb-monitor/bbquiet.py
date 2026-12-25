@@ -81,8 +81,9 @@ def _write(path, rec):
             raise
 
 
-def save(conf):
-    """Validate and store. Raises ValueError with a message for the page."""
+def validate(conf):
+    """The record save() would store, with nothing written. Raises ValueError
+    with a message for the page."""
     ws = conf.get("windows") or []
     if not isinstance(ws, list):
         raise ValueError("windows must be a list")
@@ -101,7 +102,12 @@ def save(conf):
         if _hm(start) == _hm(end):
             raise ValueError("a window cannot start and end at the same time")
         out.append({"days": days, "start": start, "end": end})
-    rec = {"enabled": bool(conf.get("enabled")), "windows": out}
+    return {"enabled": bool(conf.get("enabled")), "windows": out}
+
+
+def save(conf):
+    """Validate and store. Raises ValueError with a message for the page."""
+    rec = validate(conf)
     _write(CONF, rec)
     return rec
 

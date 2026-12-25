@@ -205,8 +205,9 @@ def _write(path, obj):
         raise
 
 
-def save(conf):
-    """Validate and store. Raises ValueError with a message for the page."""
+def validate(conf):
+    """The record save() would store, with nothing written. Raises ValueError
+    with a message for the page."""
     out = default()
     eps = conf.get("endpoints") or []
     if not isinstance(eps, list):
@@ -249,11 +250,21 @@ def save(conf):
                           if k in out["events"]})
     try:
         out["skipped_threshold"] = max(1, int(conf.get("skipped_threshold", 1)))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError("skipped threshold must be a whole number")
-    with bbapi._mutate():
-        _write(CONF, out)
     return out
+
+
+def store(rec):
+    """Write a record validate() returned."""
+    with bbapi._mutate():
+        _write(CONF, rec)
+    return rec
+
+
+def save(conf):
+    """Validate and store. Raises ValueError with a message for the page."""
+    return store(validate(conf))
 
 
 def public(conf):

@@ -31,15 +31,21 @@ def load():
     return out
 
 
-def save(conf):
-    """Validate and store. Raises ValueError with a message for the page."""
+def validate(conf):
+    """The record save() would store, with nothing written. Raises ValueError
+    with a message for the page."""
     try:
         depth = int(conf.get("read_depth", DEFAULTS["read_depth"]))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         raise ValueError("read depth must be a whole number")
     if not 1 <= depth <= MAX_DEPTH:
         raise ValueError("read depth must be between 1 and %d" % MAX_DEPTH)
-    rec = {"read_depth": depth, "read_until_found": bool(conf.get("read_until_found"))}
+    return {"read_depth": depth, "read_until_found": bool(conf.get("read_until_found"))}
+
+
+def save(conf):
+    """Validate and store. Raises ValueError with a message for the page."""
+    rec = validate(conf)
     with bbapi._mutate():
         fd, tmp = tempfile.mkstemp(dir=bbapi.DIR)
         try:
