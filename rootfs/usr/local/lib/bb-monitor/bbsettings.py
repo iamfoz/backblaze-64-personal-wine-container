@@ -366,6 +366,11 @@ def import_(doc, passphrase=None, sections=None, write_client=None):
 def _save_notify(conf, keep_endpoints):
     if keep_endpoints:
         conf = dict(conf, endpoints=bbnotify.load()["endpoints"])
+    elif isinstance(conf.get("endpoints"), list):
+        # The file is the whole endpoint, so a blank token in it means none,
+        # not "keep the one stored here".
+        conf = dict(conf, endpoints=[dict(e, clear_token=True) if isinstance(e, dict) else e
+                                     for e in conf["endpoints"]])
     bbnotify.save(conf)
     return None
 

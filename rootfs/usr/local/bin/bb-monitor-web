@@ -1273,9 +1273,11 @@ function epRow(e, i){
     '<label class="f">URL<input type="text" class="ep-url" value="'+esc(e.url||'')+'" placeholder="https://ntfy.sh/your-topic"></label>' +
     '<label class="f">Auth<select class="ep-auth">'+opts(AUTHS, e.auth||'none')+'</select></label>' +
     '<label class="f">User (basic)<input type="text" class="ep-user" value="'+esc(e.user||'')+'"></label>' +
-    '<label class="f">Token or password<input type="password" class="ep-token" value="" placeholder="'+(e.has_token ? 'set, leave blank to keep' : '')+'" autocomplete="new-password"></label>' +
+    '<label class="f">Token or password<input type="password" class="ep-token" value="" placeholder="'+(e.has_token ? 'set, leave blank to keep'+(e.kind==='gotify' ? '' : ' (Auth none removes it)') : '')+'" autocomplete="new-password"></label>' +
     '<div class="acts"><button class="ghost ep-test" '+(e.id ? '' : 'disabled title="Save first"')+'>Test</button>' +
-    '<button class="ghost ep-remove">Remove</button><input type="hidden" class="ep-id" value="'+esc(e.id||'')+'"></div>' +
+    '<button class="ghost ep-remove">Remove</button>' +
+    (e.has_token ? '<label><input type="checkbox" class="ep-clear"> Clear the token</label>' : '') +
+    '<input type="hidden" class="ep-id" value="'+esc(e.id||'')+'"></div>' +
     '<label class="f ep-tpl"' + ((e.kind||'ntfy') === 'custom' ? '' : ' hidden') + '>Body template, JSON. Placeholders: ' +
       '{title} {message} {event} {container} {build} {state} {time} {priority}' +
       '<textarea class="ep-template" rows="3" spellcheck="false">' + esc(e.template || '{"title": "{title}", "text": "{message}"}') + '</textarea></label>' +
@@ -1374,7 +1376,8 @@ document.getElementById('kinds-save').addEventListener('click', function(){
 function collectNotify(){
   var eps = [].slice.call(document.querySelectorAll('#endpoints .ep')).map(function(r){
     var g = function(c){ var el = r.querySelector(c); return el ? el.value : ''; };
-    return {id: g('.ep-id'), label: g('.ep-label'), kind: g('.ep-kind'), url: g('.ep-url'),
+    var clear = r.querySelector('.ep-clear');
+    return {id: g('.ep-id'), clear_token: !!(clear && clear.checked), label: g('.ep-label'), kind: g('.ep-kind'), url: g('.ep-url'),
             auth: g('.ep-auth'), user: g('.ep-user'), token: g('.ep-token'), template: g('.ep-template')};
   });
   var events = {};
@@ -1405,6 +1408,11 @@ document.getElementById('endpoints').addEventListener('click', function(e){
       // for a failure is in the container log.
       msg.textContent = res.ok ? 'Test delivered.'
         : 'Test not delivered. The container log says what the endpoint answered.';
+      // Only this endpoint's last delivery is drawn again, so unsaved edits stay.
+      return fetch('manage/notify', {cache:'no-store'}).then(function(r){ return r.json(); }).then(function(d){
+        var ep = (d.endpoints || []).filter(function(x){ return x.id === id; })[0];
+        if(ep) row.querySelector('.ep-last').outerHTML = lastDelivery(ep);
+      });
     });
   }
 });

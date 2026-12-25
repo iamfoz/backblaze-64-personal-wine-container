@@ -88,6 +88,47 @@ def blocked_address(url):
     return None
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Stops at a redirect instead of following it. urllib follows one as a GET
+    with no body, so the message is lost while the answer reads as delivered,
+    and it sends the token on to an address blocked_address() never saw."""
+
+    def redirect_request(self, *args):
+        return None
+
+
+_opener = urllib.request.build_opener(_NoRedirect)
+
+
+def _redirect_target(url, location):
+    """Where a redirect pointed, for the log and the page. The far end chose the
+    text, so it is kept to one bounded line, without a password. A query can hold
+    a token, so it is only mentioned."""
+    try:
+        to = urllib.parse.urlsplit(urllib.parse.urljoin(url, location))
+        shown = "%s://%s%s" % (to.scheme, to.netloc.rpartition("@")[2], to.path)
+    except ValueError:
+        return ""
+    return "".join(c for c in shown if c.isprintable())[:200] \
+        + (" (with the part after the ? not shown)" if to.query else "")
+
+
+def _token_may_stay(old, new):
+    """Whether a stored token may go to the new URL without being typed again:
+    the same scheme, host and port, or the same host moving from http to https."""
+    if old == new:
+        return True
+    try:
+        a, b = urllib.parse.urlsplit(old), urllib.parse.urlsplit(new)
+        ports = [u.port or (443 if u.scheme == "https" else 80) for u in (a, b)]
+    except ValueError:
+        return False
+    if a.hostname != b.hostname:
+        return False
+    return (a.scheme == b.scheme and ports[0] == ports[1]) \
+        or (a.scheme, b.scheme) == ("http", "https")
+
+
 def render(template, values):
     """Fill {name} placeholders inside a JSON template. Strings are escaped as
     JSON string content, so a title with a quote in it stays valid JSON. Numbers
@@ -212,8 +253,9 @@ def save(conf):
     if not isinstance(eps, list):
         raise ValueError("endpoints must be a list")
     # The page never sees a stored token, so a blank token on an endpoint it
-    # already knows means "keep what is there", not "remove it".
-    kept = {e["id"]: e.get("token", "") for e in load()["endpoints"] if e.get("id")}
+    # already knows means "keep what is there", not "remove it". clear_token
+    # removes it, and so does an auth of none on a kind that then sends no token.
+    kept = {e["id"]: e for e in load()["endpoints"] if e.get("id")}
     for e in eps:
         if not isinstance(e, dict):
             raise ValueError("each endpoint must be an object")
@@ -239,10 +281,18 @@ def save(conf):
                 json.loads(render(template, sample))
             except ValueError:
                 raise ValueError("the body template is not valid JSON once the placeholders are filled")
+        token = (e.get("token") or "").strip()
+        old = kept.get(e.get("id") or "") or {}
+        if not token and old.get("token") and not e.get("clear_token") \
+                and (auth != "none" or kind == "gotify"):
+            if not _token_may_stay(old.get("url") or "", url):
+                raise ValueError("the address of %s changed, so enter its token again or clear it"
+                                 % (clean_label(e.get("label")) or kind))
+            token = old["token"]
         rec = {"id": e.get("id") or secrets.token_hex(4),
                "label": clean_label(e.get("label")) or kind,
                "kind": kind, "url": url, "auth": auth,
-               "token": (e.get("token") or "").strip() or kept.get(e.get("id") or "", ""),
+               "token": token,
                "user": (e.get("user") or "").strip(), "template": template}
         out["endpoints"].append(rec)
     out["events"].update({k: bool(v) for k, v in (conf.get("events") or {}).items()
@@ -473,9 +523,14 @@ def fire(conf, key, title, message, api=None):
                          daemon=True).start()
 
 
+# How the detail of a redirected send starts.
+REDIRECTED = "redirected to "
+
+
 def _deliver(ep, key, title, message, payload):
-    last = None
+    last, tries = None, 0
     for wait in RETRY_AFTER:
+        tries += 1
         if wait:
             time.sleep(wait)
         ok, detail = send_once(ep, key, title, message, payload)
@@ -485,8 +540,12 @@ def _deliver(ep, key, title, message, payload):
             _record(ep, True, detail, key)
             return True
         last = detail
+        # The same answer comes back every time, and a receiver that redirects to
+        # a result page has already taken the message: a retry sends it twice.
+        if detail.startswith(REDIRECTED):
+            break
     sys.stderr.write("bb-monitor-web: notification to %s failed after %d attempts: %s\n"
-                     % (ep.get("label"), len(RETRY_AFTER), last))
+                     % (ep.get("label"), tries, last))
     _record(ep, False, last, key)
     return False
 
@@ -537,7 +596,7 @@ def send_once(ep, key, title, message, payload):
                 # is the other name a receiver tends to look for.
                 body = json.dumps(dict(payload, body=message)).encode("utf-8")
         req = urllib.request.Request(ep["url"], data=body, headers=headers, method="POST")
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as resp:
+        with _opener.open(req, timeout=TIMEOUT) as resp:
             # The status code stays out of the detail: it is recorded and read
             # back through GET /manage/notify, and a code per host is a probe of
             # whatever the URL points at. The container log keeps the number.
@@ -545,6 +604,14 @@ def send_once(ep, key, title, message, payload):
                 return True, "delivered"
             return False, _quiet_detail(ep, "HTTP %d" % resp.status, "rejected by the endpoint")
     except urllib.error.HTTPError as exc:
+        # The one answer that is passed on, because the address is what the
+        # person needs to put in the URL box.
+        to = _redirect_target(ep["url"], exc.headers.get("Location") or "") \
+            if exc.code in (301, 302, 303, 307, 308) and exc.headers.get("Location") else ""
+        if to:
+            said = (REDIRECTED + "%s, which is not followed. If the message did not arrive, "
+                    "use that address as the URL" % to)
+            return False, _quiet_detail(ep, "HTTP %d, %s" % (exc.code, said), said)
         return False, _quiet_detail(ep, "HTTP %d" % exc.code, "rejected by the endpoint")
     except (urllib.error.URLError, OSError, ValueError) as exc:
         return False, _quiet_detail(ep, str(exc), "not reachable")

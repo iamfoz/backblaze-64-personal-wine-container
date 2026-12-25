@@ -1176,7 +1176,9 @@ bbnotify.BB_HEALTH = os.path.join(FIX, "no-such-bb-health")
 # "me" are closed before a socket is ever opened. Numeric hosts throughout: this
 # test resolves nothing and connects to nothing.
 _opened = []
-_real_urlopen = bbnotify.urllib.request.urlopen
+# Below urlopen(), so a stub also covers an opener the module builds for itself.
+_Director = bbnotify.urllib.request.OpenerDirector
+_real_open = _Director.open
 
 
 class _Resp:
@@ -1190,8 +1192,8 @@ class _Resp:
         return False
 
 
-def _urlopen_stub(answer):
-    def stub(req, timeout=None):
+def _open_stub(answer):
+    def stub(self, req, data=None, timeout=None):
         _opened.append(req.full_url)
         if isinstance(answer, Exception):
             raise answer
@@ -1201,13 +1203,13 @@ def _urlopen_stub(answer):
 
 def _send(url, answer=204, kind="webhook"):
     ep = {"id": "e1", "label": "test", "kind": kind, "url": url, "auth": "none"}
-    bbnotify.urllib.request.urlopen = _urlopen_stub(answer)
+    _Director.open = _open_stub(answer)
     log = io.StringIO()
     try:
         with contextlib.redirect_stderr(log):
             res = bbnotify.send_once(ep, "frozen", "Title", "Message", {"event": "frozen"})
     finally:
-        bbnotify.urllib.request.urlopen = _real_urlopen
+        _Director.open = _real_open
     return res, log.getvalue()
 
 
@@ -1246,6 +1248,124 @@ ok(all(d in VOCABULARY for d in _details),
    "every detail from a reachable endpoint is one of the three fixed words")
 ok(_send("http://127.0.0.1/x")[0][1].split(":")[0] == "refused",
    "and a blocked one is a refused: string")
+
+# A redirect used to be followed as a GET with no body: the endpoint read as
+# delivered, nothing was published, and the token went to the new address, which
+# could be one the container refuses. Real servers, so urllib's own redirect
+# handling is under test, and only the first is excused from the loopback check.
+import http.server
+
+_hits = []
+
+
+class _Hop(http.server.BaseHTTPRequestHandler):
+    def _answer(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        _hits.append((self.server.name, self.command, self.path, self.headers.get("Authorization")))
+        self.send_response(self.server.code)
+        if self.server.location:
+            self.send_header("Location", self.server.location)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    do_GET = do_POST = _answer
+
+    def log_message(self, *a):
+        pass
+
+
+def _server(name):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), _Hop)
+    srv.name, srv.code, srv.location = name, 200, None
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+_first, _second = _server("first"), _server("second")
+_first_url = "http://127.0.0.1:%d/hook" % _first.server_port
+_second_at = "127.0.0.1:%d" % _second.server_port
+_blocked_before = bbnotify.blocked_address
+bbnotify.blocked_address = lambda url: None if url == _first_url else _blocked_before(url)
+
+
+def _hop(code, location):
+    _hits[:] = []
+    _first.code, _first.location = code, location
+    ep = {"id": "hop", "label": "hop", "kind": "ntfy", "url": _first_url, "auth": "bearer", "token": "TOKEN123"}
+    log = io.StringIO()
+    with contextlib.redirect_stderr(log):
+        res = bbnotify.test("hop", {"endpoints": [ep]})
+    return res, log.getvalue()
+
+
+try:
+    ok(_hop(200, None)[0] == (True, "delivered"), "an endpoint that answers itself is delivered to")
+    for _code in (301, 302, 303, 307, 308):
+        (sent, detail), log = _hop(_code, "http://%s/topic" % _second_at)
+        ok(sent is False, "a %d is not a delivery" % _code)
+        ok([h[0] for h in _hits] == ["first"], "and nothing is sent on to where it points: %r" % _hits)
+        ok("http://%s/topic" % _second_at in detail and "http://%s/topic" % _second_at in log,
+           "the page and the log both name the address: %r" % detail)
+    _hits.clear(); _waits, bbnotify.RETRY_AFTER = bbnotify.RETRY_AFTER, (0, 0, 0)
+    with contextlib.redirect_stderr(io.StringIO()):
+        bbnotify._deliver({"id": "hop", "label": "hop", "kind": "ntfy", "url": _first_url, "auth": "none", "token": ""}, "test", "t", "m", {})
+    bbnotify.RETRY_AFTER = _waits
+    ok(len(_hits) == 1, "a redirect is not sent again: %r" % _hits)
+    ok("http://%s/topic" % _second_at in (bbnotify.delivery_state()["hop"]["detail"] or ""),
+       "the endpoint's last delivery carries it too")
+    (sent, detail), log = _hop(302, "http://me:pw@%s/topic?token=abc" % _second_at)
+    ok("%s/topic" % _second_at in detail and not any(s in detail + log for s in ("me:pw", "token=abc", "TOKEN123")),
+       "the address is shown without a password, a query or the token: %r" % detail)
+    ok("after the ? not shown" in detail, "and says that it left a query out, so nobody drops theirs")
+    ok(_first_url + "/" in _hop(301, "/hook/")[0][1],
+       "a relative redirect is shown as a whole address")
+    (sent, detail), log = _hop(302, "https://a.example/\x1b[31m" + "x" * 5000)
+    ok(sent is False and "\x1b" not in detail + log and len(detail) < 400, "the far end's text is bounded and printable")
+    ok(_hop(302, None)[0] == (False, "rejected by the endpoint"), "a redirect to nowhere is a plain rejection")
+finally:
+    bbnotify.blocked_address = _blocked_before
+    for _srv in (_first, _second):
+        _srv.shutdown()
+        _srv.server_close()
+
+# A blank token on a known endpoint keeps the stored one, which let a changed URL
+# take it to another host, and left no way to remove one.
+def _resave(url, was="https://192.0.2.10/hook", kind="webhook", auth="bearer", **more):
+    """The stored token after an endpoint is saved again with a blank token box,
+    or the refusal's text."""
+    first = {"id": "tk", "label": "phone", "kind": kind, "url": was, "auth": auth if kind == "gotify" else "bearer",
+             "token": "S3CRET"}
+    bbnotify.save({"endpoints": [first]})
+    try:
+        bbnotify.save({"endpoints": [dict(first, url=url, auth=auth, token="", **more)]})
+    except ValueError as exc:
+        ok(bbnotify.load()["endpoints"][0]["url"] == was, "a refused change leaves the endpoint as it was")
+        return "refused: %s" % exc
+    return bbnotify.load()["endpoints"][0]["token"]
+
+
+for _was, _url, _what in [
+        ("https://192.0.2.10/hook", "https://192.0.2.10/other", "a new path"),
+        ("https://192.0.2.10/hook", "https://192.0.2.10:443/hook", "the default port written out"),
+        ("http://192.0.2.10:8080/hook", "https://192.0.2.10/hook", "the same host moving to https")]:
+    ok(_resave(_url, _was) == "S3CRET", "the stored token is kept for %s" % _what)
+for _was, _url, _what in [
+        ("https://192.0.2.10/hook", "https://198.51.100.7/hook", "another host"),
+        ("https://192.0.2.10/hook", "https://192.0.2.10:9/hook", "another port"),
+        ("https://192.0.2.10/hook", "http://192.0.2.10/hook", "plain http"),
+        ("https://192.0.2.10/hook", "https://192.0.2.10:x/hook", "a port that is not a number")]:
+    _got = _resave(_url, _was)
+    ok(_got.startswith("refused: ") and "phone" in _got and "token again" in _got and "S3CRET" not in _got,
+       "the stored token does not follow the endpoint to %s: %r" % (_what, _got))
+ok(_resave("https://198.51.100.7/hook", kind="gotify", auth="none").startswith("refused: "),
+   "nor a Gotify one, which is sent whatever the auth says")
+ok(_resave("https://198.51.100.7/hook", clear_token=True) == "", "clearing it lets the address change")
+ok(_resave("https://192.0.2.10/hook", clear_token=True) == "", "a stored token can be cleared")
+ok(_resave("https://192.0.2.10/hook", kind="gotify", auth="none", clear_token=True) == "", "a Gotify one too")
+ok(_resave("https://192.0.2.10/hook", kind="gotify", auth="none") == "S3CRET", "and otherwise a Gotify one is kept")
+ok(_resave("https://192.0.2.10/hook", auth="none") == "", "no auth means no token is kept")
+ok(_resave("https://198.51.100.7/hook", auth="none") == "", "and then the address can change")
+os.unlink(bbnotify.CONF)
 
 # The store is on the user's appdata share and can be unwritable. observe()
 # rebuilds its baseline from disk on every poll, so a store that cannot be
@@ -1737,6 +1857,13 @@ try:
     bbsettings.import_(json.loads(json.dumps(_sealed))); ok(False, "an encrypted file without a passphrase is refused")
 except ValueError as exc:
     ok("passphrase" in str(exc), "an encrypted file without a passphrase is refused")
+# The file describes the whole endpoint, so a blank token in it is no token. It
+# used to pick up whatever was stored here under the same id.
+_blank = json.loads(json.dumps(_plain)); del _blank["omitted"]
+_blank["sections"]["notifications"]["endpoints"][0]["url"] = "https://192.0.2.10/hook"
+bbsettings.import_(_blank, sections=["notifications"])
+ok([(e["url"], e["token"]) for e in bbnotify.load()["endpoints"]] == [("https://192.0.2.10/hook", "")],
+   "an imported endpoint with no token does not take the one stored here")
 _newer = dict(_plain, version=bbsettings.VERSION + 1)
 try:
     bbsettings.import_(_newer); ok(False, "a newer file is refused")

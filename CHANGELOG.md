@@ -173,6 +173,14 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- A notification endpoint that answers with a redirect now shows as failed, and the Settings tab and
+  the container log name the address it pointed to, so you can correct the URL. The redirect used to
+  be followed without the message: the endpoint read as delivered, nothing arrived, and the token
+  went to the new address, even one the container refuses to send to.
+- A stored notification token stays with its host. If you change an endpoint's address to another
+  host or port, or from https to http, you have to enter the token again, and a new box on the
+  Settings tab clears one. The old token used to go to the new address, and the only way to remove
+  one was to delete the endpoint.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start
