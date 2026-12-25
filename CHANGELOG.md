@@ -293,6 +293,11 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
   again and the number of open files has fallen; it used to say so whatever happened. Repairing a
   drive's identity file now counts as a repair and shows on the Status tab, where it was listed as
   "ok" and never recorded.
+- The test suites can no longer change a real installation. Run inside a container,
+  `tests/test-doctor.sh` rewrote the identity file on the user's drives, and
+  `tests/test-switches.sh` blanked the record of the Wine version in use. When no temporary folder
+  could be made, the shell suites carried on with paths starting at `/`. They now keep to their own
+  folder, and stop if they can't make one.
 - Restarting the container before signing in to Backblaze brings the installer back. The program
   files are put in place before the sign-in window opens, and the next start took them to mean that
   Backblaze was installed: it opened a control panel without an account, and so did every start

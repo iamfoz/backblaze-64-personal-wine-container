@@ -12,7 +12,9 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/../rootfs/startapp.sh"
-FX="$(mktemp -d)"; trap 'rm -rf "$FX"' EXIT
+# Without this the paths below would start at /, so stop here if it is not made.
+FX="$(mktemp -d)" && [ -d "$FX" ] || { echo "cannot make a temporary folder" >&2; exit 1; }
+trap 'rm -rf "$FX"' EXIT
 BZ="$FX/wine/drive_c/ProgramData/Backblaze/bzdata"
 FAILED=0
 is(){ if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1 (got '$2', want '$3')"; FAILED=$((FAILED+1)); fi; }

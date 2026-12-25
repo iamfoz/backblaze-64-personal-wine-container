@@ -10,7 +10,9 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/../rootfs/usr/local/bin/bb-health"
-FX="$(mktemp -d)"; trap 'rm -rf "$FX"' EXIT
+# Without this the paths below would start at /, so stop here if it is not made.
+FX="$(mktemp -d)" && [ -d "$FX" ] || { echo "cannot make a temporary folder" >&2; exit 1; }
+trap 'rm -rf "$FX"' EXIT
 BZ="$FX/config/wine/dosdevices/c:/ProgramData/Backblaze/bzdata"
 mkdir -p "$BZ/bzlogs/bztransmit" "$BZ/bzbackup" "$FX/proc"
 LOGF="$BZ/bzlogs/bztransmit/bztransmit01.log"

@@ -10,7 +10,9 @@
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$HERE/../rootfs/usr/local/bin/bb-watchdog"
-FX="$(mktemp -d)"; trap 'rm -rf "$FX"' EXIT
+# Without this the paths below would start at /, so stop here if it is not made.
+FX="$(mktemp -d)" && [ -d "$FX" ] || { echo "cannot make a temporary folder" >&2; exit 1; }
+trap 'rm -rf "$FX"' EXIT
 mkdir -p "$FX/bin" "$FX/config/bb-api"
 export BB_RECOVERY_LOG="$FX/recovery.log"
 export ENABLE_WATCHDOG=true
