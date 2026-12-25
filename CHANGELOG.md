@@ -173,6 +173,12 @@ the additions below. The `:beta` tag is mutable, so each published build has a s
 
 ### Fixed
 
+- When a pause, a client setting or a notification test fails, the page now gives the reason. nginx
+  replaced the Monitor's own error answers with an error page of its own, so the reason was lost and
+  a failed notification test stayed on "sending a test..." for good.
+- Pausing or starting a backup and saving a client setting are no longer reported as failed while
+  they are still running. nginx gave up after 30 seconds, but starting Wine can take longer, and the
+  change then went through after the page or the API had said it had not.
 - With the web login on (`WEB_AUTHENTICATION=1`), opening a page under `/monitor/` without a session
   now goes to the login page and returns afterwards. It showed a bare "401 Authorization Required"
   page, so a bookmark to the monitor gave no way to sign in.

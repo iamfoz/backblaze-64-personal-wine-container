@@ -1405,7 +1405,7 @@ document.getElementById('endpoints').addEventListener('click', function(e){
       // for a failure is in the container log.
       msg.textContent = res.ok ? 'Test delivered.'
         : 'Test not delivered. The container log says what the endpoint answered.';
-    });
+    }, function(){ msg.textContent = 'The test could not be run, because the container did not answer.'; });
   }
 });
 document.getElementById('notify-save').addEventListener('click', function(){
