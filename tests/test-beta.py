@@ -1322,6 +1322,61 @@ msg = bbnotify._message("skipped", {"skipped_total": 120},
 ok("payslip" not in msg and "120 files skipped" in msg,
    "the skipped message carries a count and a reason, never a path")
 
+# The Test button. nginx, or a login that has run out, can answer with something
+# other than JSON, and the line has to stop saying that a test is being sent.
+_TEST_JS = r"""
+var on, note = {textContent: ''}, src = require('fs').readFileSync(0, 'utf8');
+global.document = {getElementById: function(id){
+  return id === 'notify-msg' ? note : {addEventListener: function(ev, f){ on = f; }}; }};
+global.fetch = function(){ return Promise.resolve({ok: false, json: function(){ return Promise.reject(new SyntaxError('<html>')); }}); };
+process.on('unhandledRejection', function(){});
+(0, eval)(src);
+on({target: {classList: {contains: function(c){ return c === 'ep-test'; }},
+             closest: function(){ return {querySelector: function(){ return {value: 'a'}; }}; }}});
+setTimeout(function(){ console.log(note.textContent); }, 50);
+"""
+if shutil.which("node"):
+    _post_js = re.search(r"^function post\(.*?^}\n", bbweb.SETTINGS_HTML, re.S | re.M).group(0)
+    _click_js = re.search(r"^document\.getElementById\('endpoints'\)\.addEventListener\('click'.*?^}\);\n",
+                          bbweb.SETTINGS_HTML, re.S | re.M).group(0)
+    _said = subprocess.run(["node", "-e", _TEST_JS], input=_post_js + _click_js, capture_output=True, text=True,
+                           timeout=60).stdout.strip()
+    ok("could not be run" in _said, "a test that gets no proper answer says so: %r" % _said)
+else:
+    print("SKIP the notification Test button: no node here")
+
+# ---- what nginx does with the service's answers -----------------------------------------
+import bbctl
+with open(os.path.join(HERE, "..", "rootfs", "etc", "nginx-bb-monitor.conf"), encoding="utf-8") as fh:
+    _nginx = re.sub(r"^\s*#.*", "", fh.read(), flags=re.M)
+ok("proxy_intercept_errors" not in _nginx, "an error the service sends reaches the caller as it was sent")
+
+
+def _waits(path):
+    """proxy_read_timeout for a path: the nested location that matches it, or the
+    location around that one."""
+    outer = max((m for m in re.finditer(r"^location (/\S*) \{(.*?)^\}", _nginx, re.S | re.M)
+                 if path.startswith(m.group(1))), key=lambda m: len(m.group(1))).group(2)
+    for pattern, block in re.findall(r"location ~ (\S+) \{(.*?)\}", outer, re.S):
+        if re.search(pattern, path):
+            outer = block
+            break
+    return int(re.search(r"proxy_read_timeout (\d+)s;", outer).group(1))
+
+
+# A call that times out is given 5 more seconds to be cleaned up. A saved setting
+# is the write, a sweep of the paths it may have to queue behind, and its own.
+_control = bbctl.TIMEOUT + 5
+_setting = (bbconfig.TIMEOUT + 5) * (1 + 2 * len(bbconfig.PATHS))
+# An import writes every setting, and can need a second sweep of its own.
+_import = (bbconfig.TIMEOUT + 5) * (len(bbconfig.WRITABLE) + 3 * len(bbconfig.PATHS))
+for _p, _need in (("/monitor/manage/control/pause", _control), ("/api/v1/control/backup-now", _control),
+                  ("/monitor/manage/client", _setting), ("/api/v1/client", _setting),
+                  ("/monitor/manage/settings/import", _import)):
+    ok(_waits(_p) > _need, "nginx waits %ds for %s, which can take %ds" % (_waits(_p), _p, _need))
+ok(_waits("/monitor/") == 30 and _waits("/monitor/manage/status") == 30 and _waits("/api/v1/status") == 30,
+   "and gives up on everything else as soon as before")
+
 
 # ---- dismissed warnings ---------------------------------------------------------------
 # A key is the only thing this store holds, and it is written to a file in the

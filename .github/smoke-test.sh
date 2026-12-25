@@ -114,6 +114,12 @@ until docker exec "$NAME" sh -c 'curl -fsS http://127.0.0.1:5800/monitor/setting
 done
 docker exec "$NAME" sh -c 'curl -fsS http://127.0.0.1:5800/monitor/manage/wine' | grep -q '"wine"' \
     || fail "the Wine patches endpoint did not answer"
+# A test of an endpoint that does not exist is refused with a 502 and the reason
+# in JSON. Both have to reach the page, and not the holding page in their place.
+answer="$(docker exec "$NAME" curl -sS -w ' %{http_code}' -X POST -H 'X-Requested-With: bb64' \
+    -d '{"id": "none"}' http://127.0.0.1:5800/monitor/manage/notify/test)"
+[[ "$answer" == *'"not delivered"'*' 502' ]] \
+    || fail "an error from the Monitor's service did not come through nginx as it was sent: $answer"
 echo "   Settings tab served"
 
 # The API's event stream never ends, so nginx must pass it on as it is written.
